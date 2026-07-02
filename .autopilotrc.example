@@ -52,10 +52,11 @@ AUTOPILOT_VERIFY_CMD="make check test"
 # One of: merge / pr / preview / hold.
 : "${AUTOPILOT_DEFAULT_ACTION:=pr}"
 
-# Max review cycles (clamped 1-3). Default 1 = one round (reviewer + adversary +
-# codex -> fixer, with no re-review of the fixer's output; the fixer still makes
-# AUTOPILOT_VERIFY_CMD pass). Set 2-3 to re-review fixes on riskier changes.
-: "${AUTOPILOT_REVIEW_CYCLES:=1}"
+# Max review cycles (clamped 1-3). Default 2 so cycle 2 re-reviews the fixer's
+# output (fixes to migrations/data otherwise ship unreviewed). Early-exit stops
+# once the fixes are clean, so it's usually ~1 extra finder pass. Set 1 for the
+# leanest run, 3 for migration-heavy changes.
+: "${AUTOPILOT_REVIEW_CYCLES:=2}"
 
 # Per-commit review: 'on' reviews each new commit individually (on the review model)
 # after implement, before the review cycle -- catches per-commit issues earlier.

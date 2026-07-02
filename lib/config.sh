@@ -16,9 +16,12 @@ config_load() {
   : "${AUTOPILOT_SYMLINKS:=}"
   : "${AUTOPILOT_MODE:=interactive}"
   : "${AUTOPILOT_DEFAULT_ACTION:=pr}"
-  # Max review cycles. Default 1 (one round: reviewer+adversary+codex → fixer, no
-  # re-review). Bump to 2–3 for changes that warrant re-reviewing the fixer's output.
-  : "${AUTOPILOT_REVIEW_CYCLES:=1}"
+  # Max review cycles (clamped 1..3). Default 2 so the fixer's output gets re-reviewed
+  # by a fresh finder pass — otherwise fixes (esp. risky migration/data changes) ship
+  # unreviewed. Early-exit keeps cost bounded: cycle 2 only runs a fixer if it finds
+  # something, and converges (stops) when the fixes are clean. Set 1 for the leanest
+  # run, 3 for migration-heavy changes.
+  : "${AUTOPILOT_REVIEW_CYCLES:=2}"
   # Per-commit review after implement (before the review cycle): on reviews each new
   # commit individually on AUTOPILOT_MODEL_REVIEW. Default off — it's N extra calls.
   : "${AUTOPILOT_COMMIT_REVIEW:=off}"

@@ -73,9 +73,9 @@ EOF
   [[ "${AUTOPILOT_AGENT_CMD_REVIEW}" == *"claude-haiku-4-5"* ]]
 }
 
-@test "config_load defaults AUTOPILOT_REVIEW_CYCLES to 1 (one round)" {
+@test "config_load defaults AUTOPILOT_REVIEW_CYCLES to 2 (re-review the fixer's output)" {
   config_load
-  [ "${AUTOPILOT_REVIEW_CYCLES}" = "1" ]
+  [ "${AUTOPILOT_REVIEW_CYCLES}" = "2" ]
 }
 
 @test "config_load clamps AUTOPILOT_REVIEW_CYCLES above 3 to 3" {
