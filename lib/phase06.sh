@@ -49,11 +49,16 @@ phase06_merge_or_pr() {
     return 0
   fi
 
+  # NOTE: this function is called as `phase06_merge_or_pr || …`, which disables
+  # set -e inside it — so every push/merge MUST be checked explicitly. A rejected
+  # push (e.g. a pre-push hook running tests) must fail the phase, not be recorded
+  # as merged.
   case "$action" in
     merge)
       ( cd "$WT" && git checkout "$main_branch" && git pull --ff-only && \
         git merge --no-ff "$branch" -m "merge: $branch" && \
-        git push origin "$main_branch" )
+        git push origin "$main_branch" ) \
+        || { log_err "merge/push of '$branch' into '$main_branch' failed (conflict, non-ff, or a rejected push — check pre-push hooks/tests). Nothing merged; work is on '$branch' in $WT."; return 1; }
       emit_ready_file "$ticket" "$branch" merge "$ticket_url" "" "$base" "$head_sha" "$WT"
       ;;
     pr)
@@ -63,20 +68,23 @@ phase06_merge_or_pr() {
       if gh_available; then
         ( cd "$WT" && git push -u origin "$branch" && \
           gh pr create --title "$(jq -r .title "$WT/.autopilot/ticket.json")" \
-                       --body-file "$body" )
+                       --body-file "$body" ) \
+          || { log_err "push/PR-create for '$branch' failed (a rejected push — check pre-push hooks/tests — or gh error). No PR opened; work is on '$branch' in $WT."; return 1; }
         pr_url=$(cd "$WT" && gh pr view "$branch" --json url -q .url 2>/dev/null || echo "")
         emit_ready_file "$ticket" "$branch" pr "$ticket_url" "$pr_url" "$base" "$head_sha" "$WT"
       else
         log_warn "gh CLI not available or not authenticated — pushing branch only. Open a PR manually."
-        ( cd "$WT" && git push -u origin "$branch" )
+        ( cd "$WT" && git push -u origin "$branch" ) \
+          || { log_err "push of '$branch' failed (check pre-push hooks/tests). Work is on '$branch' in $WT."; return 1; }
         log_info "Branch pushed: $branch"
         log_info "PR body drafted at: $body"
         emit_ready_file "$ticket" "$branch" push_only "$ticket_url" "" "$base" "$head_sha" "$WT"
       fi
       ;;
     preview)
-      log_info "Preview: branch $branch pushed but not merged."
-      ( cd "$WT" && git push -u origin "$branch" )
+      log_info "Preview: pushing branch $branch (not merged)."
+      ( cd "$WT" && git push -u origin "$branch" ) \
+        || { log_err "push of '$branch' failed (check pre-push hooks/tests). Work is on '$branch' in $WT."; return 1; }
       ;;
     hold)
       log_info "Hold: nothing to push. Worktree preserved at $WT."

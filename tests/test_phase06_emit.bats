@@ -3,6 +3,7 @@
 load helpers
 
 setup() {
+  source "$LIB_DIR/ui.sh"
   source "$LIB_DIR/phase06.sh"
 }
 
@@ -63,6 +64,53 @@ EOF
   chmod +x "$bin/gh"
   PATH="$bin:$PATH" run gh_available
   [ "$status" -eq 0 ]
+}
+
+# Regression: a rejected push (e.g. a pre-push hook running tests) must FAIL the
+# phase, not be silently recorded as done. set -e is disabled inside this function
+# (it's called as `phase06_merge_or_pr || …`), so each push is checked explicitly.
+_phase06_stubs() {  # shared stubs: real dir, fake git that rejects `push`
+  WT="$BATS_TEST_TMPDIR/wt"; mkdir -p "$WT/.autopilot"; export WT
+  echo '{"branch":"feature/x"}' > "$WT/.autopilot/state.json"
+  echo '{"identifier":"TRA-1","title":"t","url":""}' > "$WT/.autopilot/ticket.json"
+  default_branch() { echo main; }
+  base_ref() { echo main; }
+  remote_exists() { return 0; }
+  run_phase() { return 0; }
+  git() {
+    case "$*" in
+      *push*)      return 1 ;;   # push rejected
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)           return 0 ;;
+    esac
+  }
+}
+
+@test "phase06_merge_or_pr fails when the push is rejected (preview)" {
+  _phase06_stubs
+  export _AUTOPILOT_REVIEW_DECISION=preview
+  run phase06_merge_or_pr
+  [ "$status" -ne 0 ]
+}
+
+@test "phase06_merge_or_pr fails and emits no ready file when push is rejected (pr, push-only)" {
+  _phase06_stubs
+  gh_available() { return 1; }   # push-only fallback
+  emit_ready_file() { echo emitted >> "$BATS_TEST_TMPDIR/emit"; }
+  export _AUTOPILOT_REVIEW_DECISION=pr
+  run phase06_merge_or_pr
+  [ "$status" -ne 0 ]
+  [ ! -f "$BATS_TEST_TMPDIR/emit" ]
+}
+
+@test "phase06_merge_or_pr fails when merge push is rejected (merge)" {
+  _phase06_stubs
+  emit_ready_file() { echo emitted >> "$BATS_TEST_TMPDIR/emit"; }
+  export _AUTOPILOT_REVIEW_DECISION=merge
+  run phase06_merge_or_pr
+  [ "$status" -ne 0 ]
+  [ ! -f "$BATS_TEST_TMPDIR/emit" ]
 }
 
 @test "emit_ready_file: action push_only is recorded when set" {
