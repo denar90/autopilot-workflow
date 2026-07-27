@@ -110,6 +110,20 @@ EOF
   [ "${AUTOPILOT_COMMIT_REVIEW}" = "on" ]
 }
 
+@test "config_load defaults the --verify pipeline vars (off / empty / agent-browser)" {
+  config_load
+  [ "${AUTOPILOT_VERIFY}" = "off" ]
+  [ -z "${AUTOPILOT_HEALTHCHECK}" ]
+  [ -z "${AUTOPILOT_APP_URL}" ]
+  [ "${AUTOPILOT_BROWSER_CMD}" = "agent-browser" ]
+}
+
+@test "verify_enabled true only when AUTOPILOT_VERIFY=on" {
+  ! AUTOPILOT_VERIFY=off verify_enabled
+  AUTOPILOT_VERIFY=on verify_enabled
+  ( unset AUTOPILOT_VERIFY; ! verify_enabled )
+}
+
 @test "config_load defaults AUTOPILOT_VISUAL to auto" {
   config_load
   [ "${AUTOPILOT_VISUAL}" = "auto" ]

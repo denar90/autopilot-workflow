@@ -14,6 +14,9 @@ _AUTOPILOT_PHASES=(
   review_cycle_3_done
   visual_verify_done
   review_approved
+  test_plan_done
+  local_merge_done
+  env_verify_done
   merged
 )
 

@@ -30,6 +30,13 @@ config_load() {
   # Command to launch the app for visual verification. Empty → the agent uses the
   # project's run skill / dev script.
   : "${AUTOPILOT_APP_CMD:=}"
+  # --verify pipeline (interactive-only): after review, compose+harden a test plan,
+  # merge into LOCAL main, health-check the attached dev env, drive agent-browser
+  # through the plan, then PR. off unless the --verify flag / AUTOPILOT_VERIFY=on.
+  : "${AUTOPILOT_VERIFY:=off}"
+  : "${AUTOPILOT_HEALTHCHECK:=}"          # command that exits 0 when the env is up
+  : "${AUTOPILOT_APP_URL:=}"              # base URL agent-browser drives
+  : "${AUTOPILOT_BROWSER_CMD:=agent-browser}"
   # Per-run metrics: append a JSON record to AUTOPILOT_METRICS_FILE (off to disable).
   # AUTOPILOT_METRICS_SINK, if set, is a command the record is piped to (PostHog/
   # Langfuse/webhook exporter).
@@ -61,6 +68,7 @@ config_load() {
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
          AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
          AUTOPILOT_COMMIT_REVIEW \
+         AUTOPILOT_VERIFY AUTOPILOT_HEALTHCHECK AUTOPILOT_APP_URL AUTOPILOT_BROWSER_CMD \
          AUTOPILOT_METRICS AUTOPILOT_METRICS_FILE AUTOPILOT_METRICS_SINK
 }
 
@@ -119,4 +127,9 @@ base_ref() {
 # phase; the auto-vs-on self-gate is decided inside the visual-verify prompt.)
 visual_enabled() {
   [[ "${AUTOPILOT_VISUAL:-auto}" != "off" ]]
+}
+
+# verify_enabled — true only when the --verify pipeline is turned on.
+verify_enabled() {
+  [[ "${AUTOPILOT_VERIFY:-off}" == "on" ]]
 }

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# --verify pipeline helpers: agent-browser gate, dev-env health-check, and the
+# guarded merge of the feature branch into LOCAL main. Requires lib/ui.sh and
+# lib/config.sh (default_branch). Interactive-only — see docs/plans/2026-07-27-*.
+
+# browser_available — true when AUTOPILOT_BROWSER_CMD is set and its binary (the
+# first word) resolves on PATH. Like codex_available, an empty value disables it.
+browser_available() {
+  [[ -n "${AUTOPILOT_BROWSER_CMD:-}" ]] || return 1
+  command -v "${AUTOPILOT_BROWSER_CMD%% *}" >/dev/null 2>&1
+}
+
+# env_healthy — run AUTOPILOT_HEALTHCHECK (a command that exits 0 when the attached
+# dev env is up and serving). Returns non-zero (never blocks) when unset.
+env_healthy() {
+  [[ -n "${AUTOPILOT_HEALTHCHECK:-}" ]] || return 1
+  ( eval "$AUTOPILOT_HEALTHCHECK" ) >/dev/null 2>&1
+}
+
+# verify_merge_to_local_main <source_repo> <branch>
+# Merge <branch> into the source repo's LOCAL main, guarded so a failure never
+# leaves main half-merged and NEVER pushes. On success stdout is the pre-merge
+# main SHA (a restore point). Returns:
+#   0  clean merge (main now contains the branch)
+#   2  merge hit conflicts — main is left mid-merge for the caller's resolver
+#      phase; on any later failure the caller resets to the printed backup SHA
+#   1  a precondition failed (dirty tree, unknown branch) — nothing changed
+verify_merge_to_local_main() {
+  local repo="$1" branch="$2" main backup
+  main=$(default_branch "$repo")
+  if [[ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]]; then
+    log_err "Source repo $repo has uncommitted changes — commit or stash before --verify merges into local $main."
+    return 1
+  fi
+  git -C "$repo" rev-parse --verify "$branch" >/dev/null 2>&1 \
+    || { log_err "Branch '$branch' not found in $repo."; return 1; }
+  backup=$(git -C "$repo" rev-parse "$main" 2>/dev/null) \
+    || { log_err "Local branch '$main' not found in $repo."; return 1; }
+  printf '%s\n' "$backup"    # restore point for the caller
+  git -C "$repo" checkout "$main" >/dev/null 2>&1 \
+    || { log_err "Could not checkout '$main' in $repo (checked out elsewhere?)."; return 1; }
+  if git -C "$repo" merge --no-ff "$branch" -m "verify-merge: $branch" >/dev/null 2>&1; then
+    return 0
+  fi
+  return 2   # conflicts — caller runs the resolver, then verifies or resets
+}
+
+# verify_reset_local_main <source_repo> <backup_sha>
+# Undo a verify-merge: abort any in-progress merge and hard-reset main to <backup>.
+verify_reset_local_main() {
+  local repo="$1" backup="$2"
+  git -C "$repo" merge --abort >/dev/null 2>&1 || true
+  git -C "$repo" reset --hard "$backup" >/dev/null 2>&1
+}
