@@ -314,13 +314,12 @@ if verify_enabled; then
     mark_phase test_plan_done
   fi
 
-  # One verify at a time per repo: local main + the shared dev env are singletons,
-  # but the test-plan phases above only touch the worktree — don't serialize them.
-  # Acquire only if repo/env work remains (a fully-verified resume skips the wait
-  # entirely). Must run in this top-level shell (sets VERIFY_LOCK_REPO for the
-  # traps), and precedes verify_merge_to_local_main, which produces the restore
-  # point — so restore points can't interleave across instances.
-  if need local_merge_done || need env_verify_done; then
+  # Serialize ONLY the merge into local main (git mutations + the restore point
+  # must not interleave). The env/browser phase runs unlocked: another instance
+  # merging mid-run bumps the restart epoch, and the browser agent's rule —
+  # "epoch grew → wait for ready, retry the failed step once" — absorbs it.
+  # Acquire in this top-level shell (sets VERIFY_LOCK_REPO for the traps).
+  if need local_merge_done; then
     verify_lock_acquire "$SOURCE_REPO" "$TICKET"
   fi
 
@@ -358,6 +357,12 @@ if verify_enabled; then
     mark_phase local_merge_done
   fi
 
+  # Merge is done — free the lock BEFORE the env/browser phase so other instances
+  # can merge while we test. Their merge announces a new epoch; our browser agent
+  # retries steps that failed under it instead of reporting false failures.
+  # Safe no-op when we never acquired (resume past the merge skipped the gate).
+  verify_lock_release "$SOURCE_REPO"
+
   if need env_verify_done; then
     export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
     # The /dev-setup env must serve the merged main — prompt for a reload in
@@ -392,11 +397,12 @@ if verify_enabled; then
       log_warn "Skipping env verification at your request."
     elif env_healthy; then
       # Flip OUR "restarting" announcement to ready BEFORE the browser phase: the
-      # merge+reload window it protects is over (env is healthy; the verify lock
-      # still serializes other autopilot instances). Otherwise the phase agent
-      # would see our own status:"restarting" for its whole run and either
-      # suppress genuine failures or wait for a ready that can't arrive while
-      # we're blocked on run_phase. Pid-scoped: a foreign announce is untouched.
+      # merge+reload window it protects is over (env is healthy). Otherwise the
+      # phase agent would see our own status:"restarting" for its whole run and
+      # either suppress genuine failures or wait for a ready that can't arrive
+      # while we're blocked on run_phase. Pid-scoped: a foreign announce is
+      # untouched — and a foreign merge DURING our browser run is expected now
+      # (the lock frees after our merge); the agent absorbs it via the epoch rule.
       restart_ready "$SOURCE_REPO"
       if browser_available && [[ -n "$AUTOPILOT_APP_URL" ]]; then
         run_phase 09-browser-verify review || log_warn "browser-verify errored (advisory); continuing."
@@ -413,11 +419,6 @@ if verify_enabled; then
     restart_ready "$SOURCE_REPO"
     mark_phase env_verify_done
   fi
-
-  # Env work is done — free the lock now so standby instances can start their
-  # verify while we do PR work. Traps still cover abnormal exits before here.
-  # Safe no-op when we never acquired (fully-verified resume skipped the gate).
-  verify_lock_release "$SOURCE_REPO"
 fi
 
 if need merged; then
