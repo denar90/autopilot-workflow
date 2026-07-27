@@ -276,6 +276,70 @@ if need review_approved; then
   mark_phase review_approved
 fi
 
+# --verify pipeline (opt-in, interactive-only): compose+harden a test plan, merge
+# into LOCAL main (guarded), health-check the attached dev env, drive agent-browser
+# through the plan — then fall through to the PR step. See docs/plans/2026-07-27-*.
+if verify_enabled; then
+  vbase=$(git -C "$WT" merge-base "$(base_ref "$WT")" HEAD)
+  vhead=$(git -C "$WT" rev-parse HEAD)
+
+  if need test_plan_done; then
+    export BASE_SHA="$vbase" HEAD_SHA="$vhead"
+    run_phase 07a-test-plan review || { log_err "test-plan compose failed — stopping."; exit 1; }
+    if codex_available; then
+      run_phase 07b-test-plan-review cross || log_warn "test-plan codex review errored; continuing."
+    fi
+    run_phase 07c-test-plan-refine review || { log_err "test-plan refine failed — stopping."; exit 1; }
+    log_ok "Test plan ready: $WT/.autopilot/test-plan.md"
+    mark_phase test_plan_done
+  fi
+
+  if need local_merge_done; then
+    vbranch=$(jq -r .branch "$WT/.autopilot/state.json")
+    VMAIN=$(default_branch "$SOURCE_REPO")
+    vorig=$(git -C "$SOURCE_REPO" symbolic-ref --short HEAD 2>/dev/null || git -C "$SOURCE_REPO" rev-parse HEAD)
+    export BRANCH="$vbranch" MAIN_BRANCH="$VMAIN" SOURCE_REPO
+    vbackup=$(verify_merge_to_local_main "$SOURCE_REPO" "$vbranch"); vmrc=$?
+    case "$vmrc" in
+      0) log_info "Merged '$vbranch' into local '$VMAIN' (clean)." ;;
+      2)
+        run_phase 08-merge-resolve review \
+          || { log_err "Conflict resolution failed — resetting local '$VMAIN'."; verify_reset_local_main "$SOURCE_REPO" "$vbackup"; git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true; exit 1; }
+        ;;
+      *) log_err "Cannot merge into local '$VMAIN' — precondition failed (see above)."; exit 1 ;;
+    esac
+    # The merged main must still pass verification; else undo the merge entirely.
+    if ! ( cd "$SOURCE_REPO" && eval "$AUTOPILOT_VERIFY_CMD" ); then
+      log_err "Verification failed on merged local '$VMAIN' — hard-resetting main to its pre-merge state."
+      verify_reset_local_main "$SOURCE_REPO" "$vbackup"
+      git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true
+      exit 1
+    fi
+    log_ok "Local '$VMAIN' now contains '$vbranch' and passes verify (not pushed)."
+    mark_phase local_merge_done
+  fi
+
+  if need env_verify_done; then
+    export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
+    # Attach mode: you must reload your /dev-setup env to serve the merged main.
+    printf '%s ' "Reload your /dev-setup env for local '$(default_branch "$SOURCE_REPO")', then press Enter to health-check (or type 'skip'): " > /dev/tty 2>/dev/null || true
+    IFS= read -r _vreply < /dev/tty 2>/dev/null || _vreply="skip"
+    if [[ "$_vreply" == "skip" ]]; then
+      log_warn "Skipping env verification at your request."
+    elif env_healthy; then
+      if browser_available && [[ -n "$AUTOPILOT_APP_URL" ]]; then
+        run_phase 09-browser-verify review || log_warn "browser-verify errored (advisory); continuing."
+        log_ok "Test results: $WT/.autopilot/test-results.md"
+      else
+        log_warn "agent-browser not on PATH or AUTOPILOT_APP_URL unset — recorded no browser results."
+      fi
+    else
+      log_warn "Dev env not healthy (AUTOPILOT_HEALTHCHECK failed/unset) — skipping browser verification."
+    fi
+    mark_phase env_verify_done
+  fi
+fi
+
 if need merged; then
   PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
   export PLAN_PATH
