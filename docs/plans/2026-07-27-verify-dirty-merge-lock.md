@@ -91,7 +91,7 @@ Append to `tests/test_verify.bats`:
 @test "verify_reset_local_main does not pop a pre-existing stash" {
   r=$(make_src_repo)
   printf 'stashed\n' >> "$r/other.txt"
-  git -C "$r" stash -q push -m preexisting
+  git -C "$r" stash push -q -m preexisting
   backup=$(git -C "$r" rev-parse main)
   git -C "$r" merge -q --no-ff feat -m m
   verify_reset_local_main "$r" "$backup"       # clean tree: nothing to stash, must not pop
