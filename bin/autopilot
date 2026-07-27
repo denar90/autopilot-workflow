@@ -151,11 +151,11 @@ state_write_last_wt "$WT"
 
 set_term_title "$TICKET"
 # On any exit (success, failure, or interrupt) record run metrics — best-effort.
-trap 'set_term_title "$TICKET · done"; metrics_emit "$WT"' EXIT
+trap 'restart_ready "$SOURCE_REPO"; verify_lock_release_if_held; set_term_title "$TICKET · done"; metrics_emit "$WT"' EXIT
 # A Ctrl-C (or kill) must abort the run WITHOUT advancing state. Without this,
 # the agent CLI catches SIGINT and exits 0, which would otherwise look like a
 # successful phase and get marked done — silently skipping real work on resume.
-trap 'log_err "Interrupted — stopping. State not advanced; re-run to resume this phase."; exit 130' INT TERM
+trap 'verify_lock_release_if_held; log_err "Interrupted — stopping. State not advanced; re-run to resume this phase."; exit 130' INT TERM
 
 DATE=$(date -u +%F)
 export DATE
@@ -300,24 +300,37 @@ if verify_enabled; then
     mark_phase test_plan_done
   fi
 
+  # One verify at a time per repo: local main + the shared dev env are singletons,
+  # but the test-plan phases above only touch the worktree — don't serialize them.
+  # Acquire only if repo/env work remains (a fully-verified resume skips the wait
+  # entirely). Must run in this top-level shell (sets VERIFY_LOCK_REPO for the
+  # traps), and precedes verify_merge_to_local_main, which produces the restore
+  # point — so restore points can't interleave across instances.
+  if need local_merge_done || need env_verify_done; then
+    verify_lock_acquire "$SOURCE_REPO" "$TICKET"
+  fi
+
   if need local_merge_done; then
     vbranch=$(jq -r .branch "$WT/.autopilot/state.json")
     VMAIN=$(default_branch "$SOURCE_REPO")
     vorig=$(git -C "$SOURCE_REPO" symbolic-ref --short HEAD 2>/dev/null || git -C "$SOURCE_REPO" rev-parse HEAD)
     export BRANCH="$vbranch" MAIN_BRANCH="$VMAIN" SOURCE_REPO
-    vbackup=$(verify_merge_to_local_main "$SOURCE_REPO" "$vbranch"); vmrc=$?
+    # Tell other sessions sharing the env that main is about to churn. Best-effort:
+    # restart_announce may return 1 (jq/mv failure) and must not kill the run.
+    restart_announce "$SOURCE_REPO" "autopilot:$TICKET" || log_warn "could not write restart broadcast"
+    vmrc=0; vbackup=$(verify_merge_to_local_main "$SOURCE_REPO" "$vbranch") || vmrc=$?
     case "$vmrc" in
       0) log_info "Merged '$vbranch' into local '$VMAIN' (clean)." ;;
       2)
         run_phase 08-merge-resolve review \
-          || { log_err "Conflict resolution failed — resetting local '$VMAIN'."; verify_reset_local_main "$SOURCE_REPO" "$vbackup"; git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true; exit 1; }
+          || { log_err "Conflict resolution failed — resetting local '$VMAIN'."; verify_reset_local_main "$SOURCE_REPO" "$vbackup" || log_err "rollback incomplete — inspect $SOURCE_REPO manually."; git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true; exit 1; }
         ;;
       *) log_err "Cannot merge into local '$VMAIN' — precondition failed (see above)."; exit 1 ;;
     esac
     # The merged main must still pass verification; else undo the merge entirely.
     if ! ( cd "$SOURCE_REPO" && eval "$AUTOPILOT_VERIFY_CMD" ); then
-      log_err "Verification failed on merged local '$VMAIN' — hard-resetting main to its pre-merge state."
-      verify_reset_local_main "$SOURCE_REPO" "$vbackup"
+      log_err "Verification failed on merged local '$VMAIN' — rolling back main to its pre-merge state."
+      verify_reset_local_main "$SOURCE_REPO" "$vbackup" || log_err "rollback incomplete — inspect $SOURCE_REPO manually."
       git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true
       exit 1
     fi
@@ -336,9 +349,29 @@ if verify_enabled; then
     else
       log_info "Full mode: assuming the /dev-setup env is up and serving local main — health-checking."
     fi
+    # Stand by while another session's restart is in flight (restart_is_foreign
+    # ignores our own announcement, and a dead announcer — see the pid-recycling
+    # caveat in lib/verify.sh). Runs even when the reply is 'skip': skipping the
+    # health-check is fine, but proceeding mid-foreign-restart is not.
+    vpoll="${AUTOPILOT_LOCK_POLL:-5}"
+    case "$vpoll" in (''|*[!0-9]*|0) vpoll=5 ;; esac   # garbage poll must not errexit the standby
+    while restart_is_foreign "$SOURCE_REPO"; do
+      log_info "Env restart in progress (another session) — standing by…"
+      sleep "$vpoll"
+    done
+    # Captured post-standby so the agent's baseline reflects any restart that completed while we waited.
+    RESTART_EPOCH=$(restart_epoch "$SOURCE_REPO")
+    export RESTART_EPOCH RESTART_FILE="$SOURCE_REPO/.autopilot-state/restart.json"
     if [[ "$_vreply" == "skip" ]]; then
       log_warn "Skipping env verification at your request."
     elif env_healthy; then
+      # Flip OUR "restarting" announcement to ready BEFORE the browser phase: the
+      # merge+reload window it protects is over (env is healthy; the verify lock
+      # still serializes other autopilot instances). Otherwise the phase agent
+      # would see our own status:"restarting" for its whole run and either
+      # suppress genuine failures or wait for a ready that can't arrive while
+      # we're blocked on run_phase. Pid-scoped: a foreign announce is untouched.
+      restart_ready "$SOURCE_REPO"
       if browser_available && [[ -n "$AUTOPILOT_APP_URL" ]]; then
         run_phase 09-browser-verify review || log_warn "browser-verify errored (advisory); continuing."
         log_ok "Test results: $WT/.autopilot/test-results.md"
@@ -348,8 +381,17 @@ if verify_enabled; then
     else
       log_warn "Dev env not healthy (AUTOPILOT_HEALTHCHECK failed/unset) — skipping browser verification."
     fi
+    # Flip OUR "restarting" announcement (if any) to ready on every exit path;
+    # scoped to our own pid, so a foreign announcement is left untouched.
+    # (The EXIT trap repeats this as a backstop for abnormal exits.)
+    restart_ready "$SOURCE_REPO"
     mark_phase env_verify_done
   fi
+
+  # Env work is done — free the lock now so standby instances can start their
+  # verify while we do PR work. Traps still cover abnormal exits before here.
+  # Safe no-op when we never acquired (fully-verified resume skipped the gate).
+  verify_lock_release "$SOURCE_REPO"
 fi
 
 if need merged; then
