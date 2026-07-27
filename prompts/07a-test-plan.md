@@ -17,5 +17,11 @@ change end-to-end. The ONLY file you write is `.autopilot/test-plan.md`.
    - **Acceptance checks** tying steps back to each acceptance criterion.
    - **Negative / edge cases** the change should now handle.
    Prefer real routes/selectors/labels visible in the diff over vague prose.
+4. Tag every step **`[browser]`** or **`[api]`**. Use `[browser]` for behavior a
+   real user sees (UI flows, rendering, interactions). Use `[api]` when the change
+   is best exercised as an HTTP call — backend logic, response shapes, status
+   codes, auth rules — and give the exact request (method, path, headers worth
+   asserting, example body) plus the expected response. A step may be `[api]` even
+   when a browser path exists, if the API check is more direct and less flaky.
 
 Exit when `.autopilot/test-plan.md` is written. Be specific and executable — no vibes.

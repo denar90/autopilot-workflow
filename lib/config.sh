@@ -31,9 +31,13 @@ config_load() {
   # Command to launch the app for visual verification. Empty → the agent uses the
   # project's run skill / dev script.
   : "${AUTOPILOT_APP_CMD:=}"
-  # --verify pipeline (interactive-only): after review, compose+harden a test plan,
-  # merge into LOCAL main, health-check the attached dev env, drive agent-browser
-  # through the plan, then PR. off unless the --verify flag / AUTOPILOT_VERIFY=on.
+  # --verify pipeline: after review, compose+harden a test plan, then drive
+  # agent-browser / API calls through it against the dev env, then PR.
+  #   off   — disabled (default without the flag)
+  #   light — no git ops in the source repo: test whatever the env serves
+  #           (bare --verify; legacy value "on" behaves as light)
+  #   full  — additionally merge into LOCAL main (guarded, WIP-safe) and run
+  #           AUTOPILOT_VERIFY_CMD there first (--verify=full)
   : "${AUTOPILOT_VERIFY:=off}"
   : "${AUTOPILOT_HEALTHCHECK:=}"          # command that exits 0 when the env is up
   : "${AUTOPILOT_APP_URL:=}"              # base URL agent-browser drives
@@ -135,7 +139,17 @@ visual_enabled() {
   [[ "${AUTOPILOT_VISUAL:-auto}" != "off" ]]
 }
 
-# verify_enabled — true only when the --verify pipeline is turned on.
+# verify_enabled — true when the --verify pipeline is on in any mode.
+# Legacy AUTOPILOT_VERIFY=on counts (and behaves as light — verify_full is false).
 verify_enabled() {
-  [[ "${AUTOPILOT_VERIFY:-off}" == "on" ]]
+  case "${AUTOPILOT_VERIFY:-off}" in
+    on|light|full) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# verify_full — true only for the full pipeline (merge into local main + verify
+# cmd before the browser run). Light mode skips every git op in the source repo.
+verify_full() {
+  [[ "${AUTOPILOT_VERIFY:-off}" == "full" ]]
 }

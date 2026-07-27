@@ -41,7 +41,7 @@ source "$AUTOPILOT_ROOT/lib/phase06.sh"
 
 usage() {
   cat <<EOF
-Usage: autopilot [--interactive | --full] [--verify] <linear-url-or-id | plan-file.md>
+Usage: autopilot [--interactive | --full] [--verify | --verify=full] <linear-url-or-id | plan-file.md>
 
 Runs the ralph-loop from worktree creation through merge. Resumable: re-run to
 continue from the last completed phase.
@@ -60,12 +60,17 @@ Modes:
                             is already yours — but keeps the post-review one.)
   --full                    No checkpoints. Auto-approves plan; takes
                             AUTOPILOT_DEFAULT_ACTION (default 'pr') after review.
-  --verify                  Works with --interactive or --full. After review:
-                            compose+harden a test plan, merge into LOCAL main
-                            (guarded), health-check your /dev-setup env, and run
-                            agent-browser through the plan before the PR. In full
-                            mode it assumes the env is already running (no reload
-                            prompt). Needs AUTOPILOT_HEALTHCHECK + APP_URL.
+  --verify                  Light verify (default). After review: compose+harden
+                            a test plan, health-check your /dev-setup env, and
+                            run agent-browser / API scenarios through the plan
+                            against WHATEVER the env is serving (no git ops in
+                            the source repo; results record the env's branch@sha).
+                            Needs AUTOPILOT_HEALTHCHECK + APP_URL.
+  --verify=full             Light plus the merge pipeline first: merge the branch
+                            into LOCAL main (guarded, WIP-safe, serialized across
+                            instances), run AUTOPILOT_VERIFY_CMD there, then the
+                            env health-check + browser run. In full RUN mode it
+                            assumes the env is already running (no reload prompt).
 
 Env vars (see .autopilotrc.example):
   AUTOPILOT_MODE            interactive | full (overridden by CLI flag)
@@ -88,7 +93,9 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --full)        MODE_OVERRIDE="full"; shift ;;
     --interactive) MODE_OVERRIDE="interactive"; shift ;;
-    --verify)      VERIFY_FLAG="on"; shift ;;
+    --verify)       VERIFY_FLAG="light"; shift ;;
+    --verify=light) VERIFY_FLAG="light"; shift ;;
+    --verify=full)  VERIFY_FLAG="full"; shift ;;
     -h|--help)     usage; exit 0 ;;
     --) shift; break ;;
     -*) log_err "Unknown flag: $1"; usage; exit 2 ;;
@@ -105,11 +112,17 @@ INPUT="$1"
 export AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION
 log_info "Mode: $AUTOPILOT_MODE"
 
-# --verify works in both modes. In full mode there's no human to reload the env,
-# so it assumes your /dev-setup env is already up (and hot-reloads) and just
-# health-checks it — warn about that expectation up front.
-if [[ "${AUTOPILOT_VERIFY:-off}" == "on" && "$AUTOPILOT_MODE" == "full" ]]; then
-  log_warn "--verify in full mode: your /dev-setup env must already be running and serving local main (no reload prompt). It will still merge into local main and health-check before the browser run."
+# --verify works in both modes. Light (default) never touches the source repo's
+# git state — it tests whatever the dev env is serving. Full merges into local
+# main first; in full RUN mode there's no human to reload the env, so it assumes
+# the env is already up (and hot-reloads) — warn about that expectation up front.
+if verify_enabled; then
+  if verify_full; then
+    [[ "$AUTOPILOT_MODE" == "full" ]] \
+      && log_warn "--verify=full in full mode: your /dev-setup env must already be running and serving local main (no reload prompt). It will still merge into local main and health-check before the browser run."
+  else
+    log_info "Light verify: browser/API scenarios against whatever the dev env serves — no merge into local main (use --verify=full for the merge pipeline)."
+  fi
 fi
 
 # Resolve the repo root from wherever we're invoked. `git rev-parse` handles
@@ -306,8 +319,14 @@ if verify_enabled; then
   # entirely). Must run in this top-level shell (sets VERIFY_LOCK_REPO for the
   # traps), and precedes verify_merge_to_local_main, which produces the restore
   # point — so restore points can't interleave across instances.
-  if need local_merge_done || need env_verify_done; then
+  # Light mode never locks: it mutates nothing and only reads the running env.
+  if verify_full && { need local_merge_done || need env_verify_done; }; then
     verify_lock_acquire "$SOURCE_REPO" "$TICKET"
+  fi
+
+  if need local_merge_done && ! verify_full; then
+    log_info "Light verify: skipping merge into local main — testing what the env serves."
+    mark_phase local_merge_done
   fi
 
   if need local_merge_done; then
@@ -340,10 +359,13 @@ if verify_enabled; then
 
   if need env_verify_done; then
     export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
-    # Attach mode: the /dev-setup env must serve the merged main. In interactive mode
-    # prompt you to reload it; in full mode assume it's up / hot-reloads.
+    # Full pipeline: the /dev-setup env must serve the merged main — prompt for a
+    # reload in interactive mode, assume hot-reload in full mode. Light: nothing
+    # changed underneath the env, so there is nothing to reload — just proceed.
     _vreply=""
-    if [[ "$AUTOPILOT_MODE" != "full" ]]; then
+    if ! verify_full; then
+      log_info "Light verify: testing whatever the dev env is serving — health-checking."
+    elif [[ "$AUTOPILOT_MODE" != "full" ]]; then
       printf '%s ' "Reload your /dev-setup env for local '$(default_branch "$SOURCE_REPO")', then press Enter to health-check (or type 'skip'): " > /dev/tty 2>/dev/null || true
       IFS= read -r _vreply < /dev/tty 2>/dev/null || _vreply="skip"
     else
@@ -362,6 +384,18 @@ if verify_enabled; then
     # Captured post-standby so the agent's baseline reflects any restart that completed while we waited.
     RESTART_EPOCH=$(restart_epoch "$SOURCE_REPO")
     export RESTART_EPOCH RESTART_FILE="$SOURCE_REPO/.autopilot-state/restart.json"
+    # Environment attribution: we test whatever the env serves, so record what
+    # that is — the browser-verify agent stamps it into test-results.md so results
+    # can't be misattributed to the ticket branch when the env serves something else.
+    ENV_BRANCH=$(git -C "$SOURCE_REPO" symbolic-ref --short HEAD 2>/dev/null || git -C "$SOURCE_REPO" rev-parse --short HEAD 2>/dev/null || echo "?")
+    ENV_HEAD=$(git -C "$SOURCE_REPO" rev-parse --short HEAD 2>/dev/null || echo "?")
+    ENV_DIRTY=$(if [[ -n "$(git -C "$SOURCE_REPO" status --porcelain 2>/dev/null)" ]]; then echo yes; else echo no; fi)
+    export ENV_BRANCH ENV_HEAD ENV_DIRTY
+    if ! verify_full; then
+      _vticket_branch=$(jq -r '.branch // "?"' "$WT/.autopilot/state.json" 2>/dev/null || echo "?")
+      [[ "$ENV_BRANCH" != "$_vticket_branch" ]] \
+        && log_warn "Env serves '$ENV_BRANCH@$ENV_HEAD' (dirty: $ENV_DIRTY), not ticket branch '$_vticket_branch' — results are attributed to what the env serves."
+    fi
     if [[ "$_vreply" == "skip" ]]; then
       log_warn "Skipping env verification at your request."
     elif env_healthy; then

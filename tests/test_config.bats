@@ -125,10 +125,21 @@ EOF
   [ "${AUTOPILOT_BROWSER_CMD}" = "agent-browser" ]
 }
 
-@test "verify_enabled true only when AUTOPILOT_VERIFY=on" {
+@test "verify_enabled true for on/light/full, false for off/unset" {
   ! AUTOPILOT_VERIFY=off verify_enabled
-  AUTOPILOT_VERIFY=on verify_enabled
+  AUTOPILOT_VERIFY=on    verify_enabled
+  AUTOPILOT_VERIFY=light verify_enabled
+  AUTOPILOT_VERIFY=full  verify_enabled
+  ! AUTOPILOT_VERIFY=garbage verify_enabled
   ( unset AUTOPILOT_VERIFY; ! verify_enabled )
+}
+
+@test "verify_full true only for full (legacy on behaves as light)" {
+  AUTOPILOT_VERIFY=full   verify_full
+  ! AUTOPILOT_VERIFY=light verify_full
+  ! AUTOPILOT_VERIFY=on    verify_full
+  ! AUTOPILOT_VERIFY=off   verify_full
+  ( unset AUTOPILOT_VERIFY; ! verify_full )
 }
 
 @test "config_load defaults AUTOPILOT_VISUAL to auto" {

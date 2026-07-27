@@ -132,7 +132,7 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_VERIFY_CMD` | `make check test` | Run at end of implement + after each fixer cycle |
 | `AUTOPILOT_VISUAL` | `auto` | Visual verification of UI tasks (after review, before merge). `auto` = run but skip non-UI changes; `on` = always; `off` = never. |
 | `AUTOPILOT_APP_CMD` | (none) | How the visual phase launches the app. Empty → agent uses the project's run-skill/dev script. |
-| `AUTOPILOT_VERIFY` | `off` | `on` (or `--verify`) enables the interactive verify pipeline: test plan → local-main merge → env health-check → agent-browser → PR. |
+| `AUTOPILOT_VERIFY` | `off` | `light` (bare `--verify`): test plan → env health-check → browser/API scenarios against whatever the env serves → PR. `full` (`--verify=full`): adds the guarded local-main merge + `AUTOPILOT_VERIFY_CMD` first. Legacy `on` = light. |
 | `AUTOPILOT_HEALTHCHECK` | (none) | Command that exits 0 when your attached `/dev-setup` env is up (e.g. `curl -fsS localhost:3000/health`). Required for `--verify`. |
 | `AUTOPILOT_APP_URL` | (none) | Base URL agent-browser drives during `--verify` (e.g. `http://localhost:3000`). |
 | `AUTOPILOT_BROWSER_CMD` | `agent-browser` | Browser-automation CLI for `--verify`. Skipped if the binary is absent. |
@@ -159,7 +159,7 @@ Whichever agent you choose, it must have a Linear MCP server installed and authe
 ## Phase order
 
 ```
-worktree → research → plan → [checkpoint] → implement → [per-commit review] → review (×AUTOPILOT_REVIEW_CYCLES, default 2) → visual-verify → [checkpoint] → [--verify: test-plan → local-main merge → env-verify] → merge|pr|preview|hold
+worktree → research → plan → [checkpoint] → implement → [per-commit review] → review (×AUTOPILOT_REVIEW_CYCLES, default 2) → visual-verify → [checkpoint] → [--verify: test-plan → (full only: local-main merge) → env-verify] → merge|pr|preview|hold
 ```
 
 With `AUTOPILOT_COMMIT_REVIEW=on`, a **per-commit review** runs first (after implement, before the cycle): each new commit is reviewed individually on the cheaper review model, flagging only issues still present at `HEAD`; findings feed the same fixer. It's opt-in (N extra calls, capped at 20) and advisory.
@@ -185,18 +185,21 @@ After review converges, the `visual-verify` phase checks UI work against the tic
 
 Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-browser` skill or a Playwright MCP) and a launchable app. It's advisory — a phase error warns and continues rather than aborting the run.
 
-### Verify pipeline (`--verify`)
+### Verify pipeline (`--verify` / `--verify=full`)
 
-`--verify` (or `AUTOPILOT_VERIFY=on`) adds a **single-machine** verification stage between the review checkpoint and the PR (works with `--interactive` or `--full`):
+`--verify` adds a **single-machine** verification stage between the review checkpoint and the PR (works with `--interactive` or `--full`). It comes in two flavors:
 
-1. **Test plan** — compose a manual test plan from the ticket + diff, have **codex** cross-review it, then refine it to `.autopilot/test-plan.md`.
-2. **Local-main merge** — merge the branch into your source checkout's **local `main`** with agent conflict-resolution, then run `AUTOPILOT_VERIFY_CMD`. Guarded: it backs up `main`, rolls back on an unresolvable conflict or failing verify, and **never pushes**. Uncommitted WIP in the source repo is fine — the merge runs in-place, and git itself refuses (changing nothing) if your WIP overlaps files the merge would touch. Rollback is WIP-safe (`reset --keep`, with a stash/restore fallback): a failed verify never destroys WIP.
-3. **Env verify** — you reload your `/dev-setup` env (running in another terminal, off local `main`) when prompted; autopilot health-checks it via `AUTOPILOT_HEALTHCHECK`, then drives **agent-browser** (`AUTOPILOT_BROWSER_CMD`, against `AUTOPILOT_APP_URL`) through the test plan, recording `.autopilot/test-results.md` + screenshots.
-4. **PR** — the normal PR step.
+**Light (default, bare `--verify`)** — no git operations in the source repo at all:
 
-**Modes:** in `--interactive` it prompts you to reload the env before the health-check; in `--full` it skips the prompt and assumes the env is already running and hot-reloading local `main` (so the browser step tests stale code if it isn't). Either way it attaches to an env *you* run and mutates your local `main`. Set `AUTOPILOT_HEALTHCHECK` + `AUTOPILOT_APP_URL`, and have `agent-browser` on PATH. The env/browser steps are **advisory** (recorded, not a hard gate); the local-main merge is **not** (a bad merge fails the run and is rolled back).
+1. **Test plan** — compose a manual test plan from the ticket + diff (each step tagged `[browser]` or `[api]`), have **codex** cross-review it, then refine it to `.autopilot/test-plan.md`.
+2. **Env verify** — health-check your running `/dev-setup` env (`AUTOPILOT_HEALTHCHECK`), then run the plan against **whatever the env is serving**: `[browser]` steps driven like a real user via **agent-browser** (`AUTOPILOT_BROWSER_CMD` against `AUTOPILOT_APP_URL`), `[api]` steps as direct HTTP calls. Results (`.autopilot/test-results.md` + screenshots) carry an **Environment under test** header (branch@sha, dirty flag) so they can't be misattributed; a warning fires if the env isn't serving the ticket branch.
+3. **PR** — the normal PR step.
 
-**Multiple instances:** several autopilots can target the same local `main`. They serialize the merge→env-verify window on a lock at `.git/autopilot-verify.lock` — waiters stand by and start the moment it frees, and a dead holder's lock is reclaimed automatically. `AUTOPILOT_LOCK_POLL` (default 5s) tunes how often waiters poll.
+**Full (`--verify=full`)** — light, plus pre-merge integration proof first: merge the branch into your source checkout's **local `main`** with agent conflict-resolution, then run `AUTOPILOT_VERIFY_CMD`. Guarded: it backs up `main`, rolls back on an unresolvable conflict or failing verify, and **never pushes**. Uncommitted WIP in the source repo is fine — the merge runs in-place, and git itself refuses (changing nothing) if your WIP overlaps files the merge would touch. Rollback is WIP-safe (`reset --keep`, with a stash/restore fallback): a failed verify never destroys WIP. Legacy `AUTOPILOT_VERIFY=on` behaves as light.
+
+**Modes:** in full-pipeline `--interactive` it prompts you to reload the env before the health-check; in `--full` run mode it skips the prompt and assumes the env is already running and hot-reloading local `main` (so the browser step tests stale code if it isn't). Light never prompts — nothing changed underneath the env. Set `AUTOPILOT_HEALTHCHECK` + `AUTOPILOT_APP_URL`, and have `agent-browser` on PATH. The env/browser steps are **advisory** (recorded, not a hard gate); the local-main merge in full is **not** (a bad merge fails the run and is rolled back).
+
+**Multiple instances:** several autopilots can target the same local `main` with `--verify=full`. They serialize the merge→env-verify window on a lock at `.git/autopilot-verify.lock` — waiters stand by and start the moment it frees, and a dead holder's lock is reclaimed automatically. `AUTOPILOT_LOCK_POLL` (default 5s) tunes how often waiters poll. Light instances never take the lock (they mutate nothing) but still stand by while another session's service restart is in flight.
 
 Service restarts (yours or another instance's) are broadcast via `<repo>/.autopilot-state/restart.json` — see [docs/restart-protocol.md](docs/restart-protocol.md) for the contract. Dev-setup etiquette: announce before you restart, and if the epoch grew since you last looked, retry your latest failed steps before diagnosing — the browser-verify agent does this automatically.
 
