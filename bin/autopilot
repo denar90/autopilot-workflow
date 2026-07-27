@@ -151,7 +151,7 @@ state_write_last_wt "$WT"
 
 set_term_title "$TICKET"
 # On any exit (success, failure, or interrupt) record run metrics — best-effort.
-trap 'verify_lock_release_if_held; set_term_title "$TICKET · done"; metrics_emit "$WT"' EXIT
+trap 'verify_lock_release_if_held; restart_ready "$SOURCE_REPO"; set_term_title "$TICKET · done"; metrics_emit "$WT"' EXIT
 # A Ctrl-C (or kill) must abort the run WITHOUT advancing state. Without this,
 # the agent CLI catches SIGINT and exits 0, which would otherwise look like a
 # successful phase and get marked done — silently skipping real work on resume.
@@ -286,10 +286,6 @@ fi
 # into LOCAL main (guarded), health-check the attached dev env, drive agent-browser
 # through the plan — then fall through to the PR step. See docs/plans/2026-07-27-*.
 if verify_enabled; then
-  # One verify at a time per repo: local main + the shared dev env are singletons.
-  # Must run in this top-level shell (sets VERIFY_LOCK_REPO for the traps), and
-  # must precede the backup-SHA read so restore points can't interleave.
-  verify_lock_acquire "$SOURCE_REPO" "$TICKET"
   vbase=$(git -C "$WT" merge-base "$(base_ref "$WT")" HEAD)
   vhead=$(git -C "$WT" rev-parse HEAD)
 
@@ -302,6 +298,16 @@ if verify_enabled; then
     run_phase 07c-test-plan-refine review || { log_err "test-plan refine failed — stopping."; exit 1; }
     log_ok "Test plan ready: $WT/.autopilot/test-plan.md"
     mark_phase test_plan_done
+  fi
+
+  # One verify at a time per repo: local main + the shared dev env are singletons,
+  # but the test-plan phases above only touch the worktree — don't serialize them.
+  # Acquire only if repo/env work remains (a fully-verified resume skips the wait
+  # entirely). Must run in this top-level shell (sets VERIFY_LOCK_REPO for the
+  # traps), and precedes verify_merge_to_local_main, which produces the restore
+  # point — so restore points can't interleave across instances.
+  if need local_merge_done || need env_verify_done; then
+    verify_lock_acquire "$SOURCE_REPO" "$TICKET"
   fi
 
   if need local_merge_done; then
@@ -343,11 +349,15 @@ if verify_enabled; then
     else
       log_info "Full mode: assuming the /dev-setup env is up and serving local main — health-checking."
     fi
-    # Stand by while another session's restart is in flight (ours carries our pid).
-    while restart_in_progress "$SOURCE_REPO" \
-          && [ "$(jq -r '.pid // 0' "$SOURCE_REPO/.autopilot-state/restart.json" 2>/dev/null || echo 0)" != "$$" ]; do
+    # Stand by while another session's restart is in flight (restart_is_foreign
+    # ignores our own announcement, and a dead announcer — see the pid-recycling
+    # caveat in lib/verify.sh). Runs even when the reply is 'skip': skipping the
+    # health-check is fine, but proceeding mid-foreign-restart is not.
+    vpoll="${AUTOPILOT_LOCK_POLL:-5}"
+    case "$vpoll" in (''|*[!0-9]*|0) vpoll=5 ;; esac   # garbage poll must not errexit the standby
+    while restart_is_foreign "$SOURCE_REPO"; do
       log_info "Env restart in progress (another session) — standing by…"
-      sleep "${AUTOPILOT_LOCK_POLL:-5}"
+      sleep "$vpoll"
     done
     if [[ "$_vreply" == "skip" ]]; then
       log_warn "Skipping env verification at your request."
@@ -363,12 +373,14 @@ if verify_enabled; then
     fi
     # Flip OUR "restarting" announcement (if any) to ready on every exit path;
     # scoped to our own pid, so a foreign announcement is left untouched.
+    # (The EXIT trap repeats this as a backstop for abnormal exits.)
     restart_ready "$SOURCE_REPO"
     mark_phase env_verify_done
   fi
 
   # Env work is done — free the lock now so standby instances can start their
   # verify while we do PR work. Traps still cover abnormal exits before here.
+  # Safe no-op when we never acquired (fully-verified resume skipped the gate).
   verify_lock_release "$SOURCE_REPO"
 fi
 

@@ -259,6 +259,24 @@ teardown() {
   run restart_in_progress "$r";  [ "$status" -ne 0 ]   # non-numeric pid ignored
 }
 
+@test "restart_is_foreign: own=1, live foreign=0, dead foreign=1, ready=1, missing=1" {
+  r=$(make_src_repo)
+  run restart_is_foreign "$r";  [ "$status" -ne 0 ]     # no file — no signal
+  restart_announce "$r" "autopilot:TICK-1"              # ours: pid $$
+  run restart_is_foreign "$r";  [ "$status" -ne 0 ]     # own announce is never foreign
+  sleep 30 & sleeper=$!
+  jq --argjson p "$sleeper" '.pid = $p' "$r/.autopilot-state/restart.json" > "$TMP/rj" \
+    && mv "$TMP/rj" "$r/.autopilot-state/restart.json"  # live foreign announcer
+  run restart_is_foreign "$r";  [ "$status" -eq 0 ]
+  kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null || true
+  jq '.pid = 999999' "$r/.autopilot-state/restart.json" > "$TMP/rj" \
+    && mv "$TMP/rj" "$r/.autopilot-state/restart.json"  # dead foreign announcer
+  run restart_is_foreign "$r";  [ "$status" -ne 0 ]     # dead writer must not wedge standby
+  restart_announce "$r" x
+  restart_ready "$r"                                    # status=ready — restart over
+  run restart_is_foreign "$r";  [ "$status" -ne 0 ]
+}
+
 @test "restart_ready leaves a foreign announcement untouched" {
   r=$(make_src_repo)
   restart_announce "$r" other-session

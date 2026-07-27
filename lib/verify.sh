@@ -255,3 +255,23 @@ restart_in_progress() {
   case "$pid" in (''|0|*[!0-9]*) return 1;; esac
   kill -0 "$pid" 2>/dev/null
 }
+
+# restart_is_foreign <repo> — 0 iff a restart is in progress AND the announcer
+# is not us (pid != $$). Standby loops key on this: our own announcement must
+# never make us wait on ourselves. Single jq read (same join pattern as
+# restart_in_progress) — pairing restart_in_progress with a second raw pid read
+# would tear if the file flips between the two parses. A predicate: call in
+# condition position (see restart_in_progress). Same kill -0 pid-recycling
+# caveat as the lock (see the caveat block above verify_lock_acquire): a
+# recycled pid makes a dead announcer look alive until that process exits.
+restart_is_foreign() {
+  local f line status pid
+  f=$(_restart_file "$1")
+  line=$(jq -r '[(.status // "none"), (.pid // 0 | tostring)] | join(" ")' "$f" 2>/dev/null) \
+    || return 1
+  status=${line%% *}; pid=${line##* }
+  [[ "$status" == "restarting" ]] || return 1
+  case "$pid" in (''|0|*[!0-9]*) return 1;; esac
+  [[ "$pid" != "$$" ]] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
