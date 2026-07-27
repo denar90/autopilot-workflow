@@ -4,12 +4,13 @@
 config_load() {
   : "${AUTOPILOT_WORKTREE_BASE:=$HOME/wt}"
   : "${AUTOPILOT_MODEL:=claude-opus-4-8}"
-  : "${AUTOPILOT_AGENT_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL}"
   # Review-cycle phases (reviewer/adversary/fixer) run on a cheaper model than the
   # primary implement/plan model — they critique and patch an existing diff, which
   # doesn't need the frontier tier. This is the main cost lever for the 05x loop.
   : "${AUTOPILOT_MODEL_REVIEW:=claude-opus-4-8}"
-  : "${AUTOPILOT_AGENT_CMD_REVIEW:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}"
+  # NOTE: AUTOPILOT_AGENT_CMD / AUTOPILOT_AGENT_CMD_REVIEW are derived *after* the
+  # .autopilotrc source below, so a repo setting AUTOPILOT_MODEL actually changes the
+  # model the agent runs.
   : "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
   : "${AUTOPILOT_SETUP_CMD:=}"
   : "${AUTOPILOT_VERIFY_CMD:=make check test}"
@@ -53,6 +54,11 @@ config_load() {
     # shellcheck disable=SC1090,SC1091
     source "$rc"
   fi
+
+  # Derived from the (possibly .autopilotrc-overridden) models, so setting
+  # AUTOPILOT_MODEL / AUTOPILOT_MODEL_REVIEW in a repo's .autopilotrc takes effect.
+  : "${AUTOPILOT_AGENT_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL}"
+  : "${AUTOPILOT_AGENT_CMD_REVIEW:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}"
 
   # Clamp review cycles to a sane 1..3 (the phase ladder has three cycle slots).
   case "$AUTOPILOT_REVIEW_CYCLES" in

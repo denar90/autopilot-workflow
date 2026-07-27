@@ -56,6 +56,13 @@ EOF
   [[ "${AUTOPILOT_AGENT_CMD}" == *"claude-opus-4-8"* ]]
 }
 
+@test "config_load: AUTOPILOT_MODEL set in .autopilotrc reaches AUTOPILOT_AGENT_CMD" {
+  echo 'AUTOPILOT_MODEL="claude-opus-5"' > .autopilotrc
+  config_load
+  [ "${AUTOPILOT_MODEL}" = "claude-opus-5" ]
+  [[ "${AUTOPILOT_AGENT_CMD}" == *"--model claude-opus-5"* ]]
+}
+
 @test "config_load defaults AUTOPILOT_MODEL_REVIEW to claude-opus-4-8" {
   config_load
   [ "${AUTOPILOT_MODEL_REVIEW}" = "claude-opus-4-8" ]
