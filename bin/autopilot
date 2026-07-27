@@ -282,7 +282,7 @@ if need review_approved; then
   mark_phase review_approved
 fi
 
-# --verify pipeline (opt-in, interactive-only): compose+harden a test plan, merge
+# --verify pipeline (opt-in; interactive or full): compose+harden a test plan, merge
 # into LOCAL main (guarded), health-check the attached dev env, drive agent-browser
 # through the plan — then fall through to the PR step. See docs/plans/2026-07-27-*.
 if verify_enabled; then
