@@ -88,3 +88,62 @@ verify_reset_local_main() {
   fi
   return 0
 }
+
+# ---- cross-instance verify lock -------------------------------------------
+# Serializes the whole verify phase (merge → verify cmd → env health → browser)
+# across autopilot instances sharing one source repo. mkdir is the atomic
+# primitive (no flock on macOS bash 3.2). Waiters stand by and start the moment
+# the lock frees; a dead holder's lock is reclaimed. Poll every
+# AUTOPILOT_LOCK_POLL seconds (default 5), heartbeat-log every ~60s.
+
+# _verify_lock_dir <source_repo> — print the lock dir (worktree-safe: linked
+# worktrees share the common git dir, so all checkouts contend on one lock).
+_verify_lock_dir() {
+  local repo="$1" gitdir
+  gitdir=$(git -C "$repo" rev-parse --git-common-dir 2>/dev/null) || gitdir="$repo/.git"
+  case "$gitdir" in
+    /*) ;;
+    *)  gitdir="$repo/$gitdir" ;;
+  esac
+  printf '%s\n' "$gitdir/autopilot-verify.lock"
+}
+
+# verify_lock_acquire <source_repo> <ticket> — blocks until the lock is ours.
+verify_lock_acquire() {
+  local repo="$1" ticket="$2" lock poll="${AUTOPILOT_LOCK_POLL:-5}" waited=0 opid otick
+  lock=$(_verify_lock_dir "$repo")
+  while ! mkdir "$lock" 2>/dev/null; do
+    opid=$(sed -n 1p "$lock/owner" 2>/dev/null)
+    otick=$(sed -n 2p "$lock/owner" 2>/dev/null)
+    if [[ -n "$opid" && "$opid" == "$$" ]]; then
+      return 0                                   # re-entrant (resumed run)
+    fi
+    if [[ -n "$opid" ]] && ! kill -0 "$opid" 2>/dev/null; then
+      log_warn "Reclaiming stale verify lock (holder ${otick:-?}/pid $opid is dead)."
+      # mv-then-remove so two waiters can't both delete a freshly re-taken lock
+      mv "$lock" "$lock.stale.$$" 2>/dev/null && rm -rf "$lock.stale.$$"
+      continue
+    fi
+    if [ $((waited % 60)) -eq 0 ]; then
+      log_info "Verify lock held by ${otick:-?} (pid ${opid:-?}) — standing by…"
+    fi
+    sleep "$poll"; waited=$((waited + poll))
+  done
+  { printf '%s\n' "$$"; printf '%s\n' "$ticket"; date -u +%Y-%m-%dT%H:%M:%SZ; hostname; } > "$lock/owner"
+  VERIFY_LOCK_REPO="$repo"
+}
+
+# verify_lock_release <source_repo> — remove the lock iff we own it.
+verify_lock_release() {
+  local lock
+  lock=$(_verify_lock_dir "$1")
+  [[ "$(sed -n 1p "$lock/owner" 2>/dev/null)" == "$$" ]] || return 0
+  rm -rf "$lock"
+  VERIFY_LOCK_REPO=""
+}
+
+# verify_lock_release_if_held — trap-safe: release only if this process holds it.
+verify_lock_release_if_held() {
+  [[ -n "${VERIFY_LOCK_REPO:-}" ]] && verify_lock_release "$VERIFY_LOCK_REPO"
+  return 0
+}

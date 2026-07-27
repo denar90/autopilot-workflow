@@ -131,3 +131,53 @@ teardown() {
   [ "$status" -eq 2 ]
   [ -e "$r/.git/MERGE_HEAD" ]                  # left mid-merge for the resolver
 }
+
+@test "verify_lock_acquire takes a free lock and records owner pid" {
+  r=$(make_src_repo)
+  verify_lock_acquire "$r" TICK-1
+  [ -d "$r/.git/autopilot-verify.lock" ]
+  [ "$(sed -n 1p "$r/.git/autopilot-verify.lock/owner")" = "$$" ]
+}
+
+@test "verify_lock_acquire is re-entrant for the same pid" {
+  r=$(make_src_repo)
+  verify_lock_acquire "$r" TICK-1
+  run verify_lock_acquire "$r" TICK-1
+  [ "$status" -eq 0 ]
+}
+
+@test "verify_lock_acquire reclaims a stale lock (dead owner pid)" {
+  r=$(make_src_repo)
+  mkdir "$r/.git/autopilot-verify.lock"
+  ( sleep 0.01 ) & deadpid=$!
+  wait "$deadpid"
+  printf '%s\nOTHER-TICKET\n' "$deadpid" > "$r/.git/autopilot-verify.lock/owner"
+  AUTOPILOT_LOCK_POLL=1 run verify_lock_acquire "$r" TICK-2
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 2p "$r/.git/autopilot-verify.lock/owner")" = "TICK-2" ]
+}
+
+@test "verify_lock_acquire stands by until a live holder releases" {
+  r=$(make_src_repo)
+  sleep 30 & holder=$!
+  mkdir "$r/.git/autopilot-verify.lock"
+  printf '%s\nHOLDER\n' "$holder" > "$r/.git/autopilot-verify.lock/owner"
+  ( sleep 2; rm -rf "$r/.git/autopilot-verify.lock" ) &
+  start=$SECONDS
+  AUTOPILOT_LOCK_POLL=1 verify_lock_acquire "$r" TICK-3
+  waited=$((SECONDS - start))
+  kill "$holder" 2>/dev/null || true
+  [ "$waited" -ge 1 ]                            # actually stood by
+  [ "$(sed -n 2p "$r/.git/autopilot-verify.lock/owner")" = "TICK-3" ]
+}
+
+@test "verify_lock_release removes only our own lock" {
+  r=$(make_src_repo)
+  verify_lock_acquire "$r" TICK-1
+  verify_lock_release "$r"
+  [ ! -d "$r/.git/autopilot-verify.lock" ]
+  mkdir "$r/.git/autopilot-verify.lock"
+  printf '%s\n' "999999" > "$r/.git/autopilot-verify.lock/owner"
+  verify_lock_release "$r"
+  [ -d "$r/.git/autopilot-verify.lock" ]         # not ours — left alone
+}
