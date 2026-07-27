@@ -437,6 +437,13 @@ Append to `tests/test_verify.bats`:
 Run: `bats tests/test_verify.bats`
 Expected: FAIL with "command not found".
 
+> **Errata (from review):** announce must write tmp+mv (atomic — a reader
+> hitting a truncated in-place write parses corrupt = "no signal" exactly when
+> the protection window opens), ready must scope to own pid (a foreign announce
+> during our window must not be cancelled), and restart_in_progress must reject
+> pid 0/non-numeric (`kill -0 0`/`kill -0 -1` always succeed and would wedge
+> waiters forever).
+
 **Step 3: Implement**
 
 Append to `lib/verify.sh`:

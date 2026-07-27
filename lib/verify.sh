@@ -194,6 +194,8 @@ _restart_file() { printf '%s\n' "$1/.autopilot-state/restart.json"; }
 # under set -euo pipefail and use it in assignment position
 # (RESTART_EPOCH=$(restart_epoch …)), so it must ALWAYS exit 0: the `|| e=0`
 # guards the jq, and the final printf is the function's exit status.
+# Epoch overflow self-heals via the case-guard (wraps negative → non-numeric
+# → 0 → the next announce restarts at 1).
 restart_epoch() {
   local e
   e=$(jq -r '.epoch // 0' "$(_restart_file "$1")" 2>/dev/null) || e=0
@@ -202,17 +204,28 @@ restart_epoch() {
 }
 
 # restart_announce <repo> <actor> — "I'm restarting: standby."
+# tmp+mv, never in-place: a reader hitting a truncated write would parse
+# corrupt = "no signal" exactly when the protection window opens.
+# Call from the TOP-LEVEL shell, not a subshell/$(...) — the recorded pid is
+# $$, and liveness checks must track the real worker process.
 restart_announce() {
-  local repo="$1" actor="$2" f epoch
+  local repo="$1" actor="$2" f tmp epoch
   f=$(_restart_file "$repo")
   mkdir -p "$repo/.autopilot-state"
+  rm -f "$f".tmp.* 2>/dev/null || true           # tidy orphans from killed announcers
   epoch=$(restart_epoch "$repo")
+  tmp="$f.tmp.$$"
+  # shellcheck disable=SC2015  # || branch is cleanup+fail, runs only when jq or mv failed
   jq -n --arg actor "$actor" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --argjson epoch $((epoch + 1)) --argjson pid "$$" \
-        '{status:"restarting", actor:$actor, ts:$ts, epoch:$epoch, pid:$pid}' > "$f"
+        '{status:"restarting", actor:$actor, ts:$ts, epoch:$epoch, pid:$pid}' > "$tmp" \
+    && mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
 }
 
 # restart_ready <repo> — "restart done: retry your latest failed steps."
+# Flips only OUR OWN announcement (pid == $$): a foreign announce that landed
+# during our window must not be cancelled — ready is scoped to our own epoch
+# (accepted-race class: their ready flips theirs, ours flips ours).
 # Always exits 0 (set -e callers): a corrupt/vanished file just means there is
 # no announcement to flip, and `rm -f` of a missing tmp still exits 0.
 restart_ready() {
@@ -221,18 +234,24 @@ restart_ready() {
   [[ -f "$f" ]] || return 0
   tmp="$f.tmp.$$"
   # shellcheck disable=SC2015  # || rm -f is cleanup, not else: exits 0 either way
-  jq '.status = "ready"' "$f" > "$tmp" 2>/dev/null && mv "$tmp" "$f" || rm -f "$tmp"
+  jq --argjson pid "$$" 'if .pid == $pid then .status = "ready" else . end' \
+     "$f" > "$tmp" 2>/dev/null && mv "$tmp" "$f" || rm -f "$tmp"
 }
 
 # restart_in_progress <repo> — 0 iff status==restarting AND the writer is alive
 # (a dead writer's stale "restarting" must not wedge health checks forever).
+# One jq read (no status/pid torn read across two parses). pid must be a
+# positive integer: kill -0 0 (own process group) and kill -0 -1 always
+# succeed, so a hand-written pid 0/-1 would wedge waiters forever.
 # A predicate: call it in condition position (if/while/&&) — under set -e a
 # bare call would kill the caller on "no restart", which is the common case.
 restart_in_progress() {
-  local f status pid
+  local f line status pid
   f=$(_restart_file "$1")
-  status=$(jq -r '.status // empty' "$f" 2>/dev/null) || return 1
+  line=$(jq -r '[(.status // "none"), (.pid // 0 | tostring)] | join(" ")' "$f" 2>/dev/null) \
+    || return 1
+  status=${line%% *}; pid=${line##* }
   [[ "$status" == "restarting" ]] || return 1
-  pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || return 1
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+  case "$pid" in (''|0|*[!0-9]*) return 1;; esac
+  kill -0 "$pid" 2>/dev/null
 }

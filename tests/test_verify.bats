@@ -247,6 +247,28 @@ teardown() {
   run restart_in_progress "$r";  [ "$status" -ne 0 ]   # dead writer ignored
 }
 
+@test "restart_in_progress rejects pid 0 and non-numeric pid" {
+  r=$(make_src_repo)
+  restart_announce "$r" x
+  jq '.pid = 0' "$r/.autopilot-state/restart.json" > "$TMP/rj" \
+    && mv "$TMP/rj" "$r/.autopilot-state/restart.json"
+  run restart_in_progress "$r";  [ "$status" -ne 0 ]   # kill -0 0 always true — must not wedge
+  restart_announce "$r" x
+  jq '.pid = "abc"' "$r/.autopilot-state/restart.json" > "$TMP/rj" \
+    && mv "$TMP/rj" "$r/.autopilot-state/restart.json"
+  run restart_in_progress "$r";  [ "$status" -ne 0 ]   # non-numeric pid ignored
+}
+
+@test "restart_ready leaves a foreign announcement untouched" {
+  r=$(make_src_repo)
+  restart_announce "$r" other-session
+  jq '.pid = 999999' "$r/.autopilot-state/restart.json" > "$TMP/rj" \
+    && mv "$TMP/rj" "$r/.autopilot-state/restart.json"   # simulate a foreign announcer
+  restart_ready "$r"
+  [ "$(jq -r .status "$r/.autopilot-state/restart.json")" = "restarting" ]
+  [ "$(jq -r .epoch  "$r/.autopilot-state/restart.json")" = "1" ]
+}
+
 @test "restart helpers are set -e safe (missing file, corrupt file, ready with no file)" {
   r=$(make_src_repo)
   run bash -c "set -euo pipefail
