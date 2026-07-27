@@ -129,12 +129,28 @@ render_prompt() {
   sed -E 's/\{\{([A-Z_][A-Z0-9_]*)\}\}/\$\{\1\}/g' "$tmpl" | envsubst > "$out"
 }
 
-# run_phase <phase_name> [<profile>]
+# phase_session_id <logfile> — the claude session id recorded in a phase's
+# stream-json log (first event carries it). Empty output + rc 1 when the log
+# is missing or holds no id — callers treat that as "cannot resume".
+phase_session_id() {
+  local logf="$1" sid
+  [[ -f "$logf" ]] || return 1
+  sid=$(grep -m1 -o '"session_id":"[a-f0-9-]*"' "$logf" 2>/dev/null | cut -d'"' -f4) || sid=""
+  [[ -n "$sid" ]] || return 1
+  printf '%s\n' "$sid"
+}
+
+# run_phase <phase_name> [<profile>] [<resume_session_id>]
+# With a resume id, the agent command gets `--resume <id>` appended: the phase
+# continues that session (warm context) instead of starting cold. Only valid
+# for claude-shaped commands; callers gate on phase_session_id succeeding.
 run_phase() {
   local name="$1"
   local profile="${2:-primary}"
+  local resume="${3:-}"
   local cmd filter
   cmd="$(agent_cmd_for "$profile")"
+  [[ -n "$resume" ]] && cmd="$cmd --resume $resume"
   filter="$(agent_filter_for "$profile")"
   local repo_root="${AUTOPILOT_ROOT}"
   local tmpl="${repo_root}/prompts/${name}.md"

@@ -104,3 +104,63 @@ _setup_review_wt() {
   run run_review_cycle 1
   [ "$status" -eq 0 ] && grep -qx 05c-fixer "$CALLS"
 }
+
+# --- inline review: mode resolution + escalation --------------------------------
+
+_setup_state_wt() {
+  WT="$TMP/wt2"; mkdir -p "$WT/.autopilot"; export WT
+}
+
+_state() { printf '%s\n' "$1" > "$WT/.autopilot/state.json"; }
+
+@test "review_mode_choice: pinned env wins over agent choice" {
+  _setup_state_wt
+  _state '{"review":{"mode":"inline","reason":"x"}}'
+  [ "$(AUTOPILOT_REVIEW_MODE=phased review_mode_choice)" = "phased" ]
+  _state '{"review":{"mode":"phased","reason":"x"}}'
+  [ "$(AUTOPILOT_REVIEW_MODE=inline review_mode_choice)" = "inline" ]
+}
+
+@test "review_mode_choice: agent mode reads state.json, defaults to phased" {
+  _setup_state_wt
+  export AUTOPILOT_REVIEW_MODE=agent
+  _state '{"review":{"mode":"inline","reason":"small css change"}}'
+  [ "$(review_mode_choice)" = "inline" ]
+  _state '{"review":{"mode":"phased","reason":"schema churn"}}'
+  [ "$(review_mode_choice)" = "phased" ]
+  _state '{}'
+  [ "$(review_mode_choice)" = "phased" ]
+  _state '{"review":{"mode":"banana"}}'
+  [ "$(review_mode_choice)" = "phased" ]
+  rm -f "$WT/.autopilot/state.json"
+  [ "$(review_mode_choice)" = "phased" ]
+}
+
+@test "review_escalate_requested reflects state.json .review.escalate" {
+  _setup_state_wt
+  _state '{"review":{"mode":"inline","escalate":true}}'
+  review_escalate_requested
+  _state '{"review":{"mode":"inline"}}'
+  ! review_escalate_requested
+  rm -f "$WT/.autopilot/state.json"
+  ! review_escalate_requested
+}
+
+@test "review helpers are set -e safe with missing/corrupt state" {
+  _setup_state_wt
+  run bash -c "set -euo pipefail
+    source '$LIB_DIR/ui.sh'; source '$LIB_DIR/review.sh'
+    export WT='$WT' AUTOPILOT_REVIEW_MODE=agent
+    echo garbage > '$WT/.autopilot/state.json'
+    m=\$(review_mode_choice); [ \"\$m\" = phased ]
+    review_escalate_requested && exit 1 || true
+    echo done"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *done* ]]
+}
+
+@test "run_inline_cycle falls back to phased when no session id is recoverable" {
+  _setup_review_wt
+  run run_inline_cycle 1
+  [ "$status" -eq "$REVIEW_INLINE_FALLBACK" ]
+}

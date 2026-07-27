@@ -23,6 +23,12 @@ config_load() {
   # something, and converges (stops) when the fixes are clean. Set 1 for the leanest
   # run, 3 for migration-heavy changes.
   : "${AUTOPILOT_REVIEW_CYCLES:=2}"
+  # Review path: agent — the implement agent judges per task (writes
+  # state.json .review.mode: inline|phased + reason); inline/phased pin the
+  # path. Inline = one 05i phase resuming the implement session with codex as
+  # the independent finder; needs codex on PATH and a recoverable session id,
+  # else falls back to phased.
+  : "${AUTOPILOT_REVIEW_MODE:=agent}"
   # Per-commit review after implement (before the review cycle): on reviews each new
   # commit individually on AUTOPILOT_MODEL_REVIEW. Default off — it's N extra calls.
   : "${AUTOPILOT_COMMIT_REVIEW:=off}"
@@ -71,6 +77,10 @@ config_load() {
   esac
   [[ "$AUTOPILOT_REVIEW_CYCLES" -lt 1 ]] && AUTOPILOT_REVIEW_CYCLES=1
   [[ "$AUTOPILOT_REVIEW_CYCLES" -gt 3 ]] && AUTOPILOT_REVIEW_CYCLES=3
+  case "$AUTOPILOT_REVIEW_MODE" in
+    agent|inline|phased) ;;
+    *) AUTOPILOT_REVIEW_MODE=agent ;;
+  esac
 
   export AUTOPILOT_WORKTREE_BASE AUTOPILOT_MODEL AUTOPILOT_AGENT_CMD \
          AUTOPILOT_MODEL_REVIEW AUTOPILOT_AGENT_CMD_REVIEW \
@@ -78,7 +88,7 @@ config_load() {
          AUTOPILOT_SETUP_CMD AUTOPILOT_VERIFY_CMD AUTOPILOT_SYMLINKS \
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
          AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
-         AUTOPILOT_COMMIT_REVIEW \
+         AUTOPILOT_REVIEW_MODE AUTOPILOT_COMMIT_REVIEW \
          AUTOPILOT_VERIFY AUTOPILOT_HEALTHCHECK AUTOPILOT_APP_URL AUTOPILOT_BROWSER_CMD \
          AUTOPILOT_METRICS AUTOPILOT_METRICS_FILE AUTOPILOT_METRICS_SINK
 }

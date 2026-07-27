@@ -241,3 +241,10 @@ _git_init_on() {
   run base_ref
   [ "$output" = "origin/main" ]
 }
+
+@test "config_load normalizes AUTOPILOT_REVIEW_MODE (default agent, garbage → agent)" {
+  ( unset AUTOPILOT_REVIEW_MODE; config_load; [ "$AUTOPILOT_REVIEW_MODE" = "agent" ] )
+  ( export AUTOPILOT_REVIEW_MODE=banana; config_load; [ "$AUTOPILOT_REVIEW_MODE" = "agent" ] )
+  ( export AUTOPILOT_REVIEW_MODE=inline; config_load; [ "$AUTOPILOT_REVIEW_MODE" = "inline" ] )
+  ( export AUTOPILOT_REVIEW_MODE=phased; config_load; [ "$AUTOPILOT_REVIEW_MODE" = "phased" ] )
+}

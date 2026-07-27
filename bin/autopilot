@@ -246,13 +246,33 @@ if need commit_review_done; then
 fi
 
 # Review cycles (default 1, configurable up to 3 via AUTOPILOT_REVIEW_CYCLES).
-# Each cycle's finder pass is reviewer + adversary + codex → fixer; the loop also
-# stops early once a cycle converges (finders leave nothing open → fixer skipped).
+# Path per AUTOPILOT_REVIEW_MODE: the implement agent's judgment (agent, default),
+# or pinned inline/phased. Inline = one 05i phase resuming the implement session
+# with codex as the independent finder; any inline hiccup (escalation, resume
+# failure, codex failure) falls back to the phased cycle for the same N.
+# Phased = reviewer + adversary + codex → fixer. Both stop early on convergence.
+REVIEW_PATH=$(review_mode_choice)
+if [[ "$REVIEW_PATH" == "inline" ]] && ! codex_available; then
+  log_warn "Inline review chosen but codex is unavailable — using phased (independence needs the second model)."
+  REVIEW_PATH="phased"
+fi
+if [[ "$REVIEW_PATH" == "inline" ]] && need review_cycle_1_done; then
+  log_info "Review path: inline ($(jq -r '.review.reason // "no reason recorded"' "$WT/.autopilot/state.json" 2>/dev/null || echo '?'))"
+fi
 for ((n = 1; n <= AUTOPILOT_REVIEW_CYCLES; n++)); do
   marker="review_cycle_${n}_done"
   if need "$marker"; then
     rc=0
-    run_review_cycle "$n" || rc=$?
+    if [[ "$REVIEW_PATH" == "inline" ]]; then
+      run_inline_cycle "$n" || rc=$?
+      if [[ "$rc" -eq "$REVIEW_INLINE_FALLBACK" ]]; then
+        REVIEW_PATH="phased"   # sticky: later cycles stay phased too
+        rc=0
+        run_review_cycle "$n" || rc=$?
+      fi
+    else
+      run_review_cycle "$n" || rc=$?
+    fi
     if [[ "$rc" -eq "$REVIEW_CONVERGED" ]]; then
       log_ok "Review converged at cycle $n — skipping remaining cycles."
       mark_phase review_cycle_3_done   # advance past all cycle markers; resume-safe
@@ -264,6 +284,12 @@ for ((n = 1; n <= AUTOPILOT_REVIEW_CYCLES; n++)); do
     mark_phase "$marker"
   fi
 done
+# Record which path actually ran (for metrics / auditing the agent's judgment).
+if [[ -f "$WT/.autopilot/state.json" ]]; then
+  _rmtmp=$(mktemp)
+  jq --arg m "$REVIEW_PATH" '.review_mode_used = $m' "$WT/.autopilot/state.json" > "$_rmtmp" \
+    && mv "$_rmtmp" "$WT/.autopilot/state.json" || rm -f "$_rmtmp"
+fi
 
 # Visual verification (UI tasks): after code review converges, before the human
 # checkpoint. The prompt self-gates (skips non-UI work in `auto`); unmet criteria

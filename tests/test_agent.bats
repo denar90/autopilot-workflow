@@ -234,3 +234,25 @@ EOF
   [[ "$out" == *"git diff"* ]]
   [[ "$out" == *"[done]"* ]]
 }
+
+@test "phase_session_id extracts the first session id from a stream-json log" {
+  TMP=$(mktemp -d)
+  printf '%s\n' \
+    '{"type":"system","session_id":"9c3bcfa3-1111-2222-3333-444455556666","model":"claude-opus-5"}' \
+    '{"type":"assistant","session_id":"9c3bcfa3-1111-2222-3333-444455556666"}' \
+    > "$TMP/04-implement.log"
+  run phase_session_id "$TMP/04-implement.log"
+  [ "$status" -eq 0 ]
+  [ "$output" = "9c3bcfa3-1111-2222-3333-444455556666" ]
+  rm -rf "$TMP"
+}
+
+@test "phase_session_id fails on missing log or log without an id" {
+  TMP=$(mktemp -d)
+  run phase_session_id "$TMP/nope.log"
+  [ "$status" -ne 0 ]
+  echo '{"type":"result","total_cost_usd":0.1}' > "$TMP/x.log"
+  run phase_session_id "$TMP/x.log"
+  [ "$status" -ne 0 ]
+  rm -rf "$TMP"
+}
