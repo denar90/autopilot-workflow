@@ -214,3 +214,61 @@ teardown() {
   verify_lock_release "$r"
   [ -d "$r/.git/autopilot-verify.lock" ]         # not ours — left alone
 }
+
+@test "restart_announce creates restart.json with epoch 1, then increments" {
+  r=$(make_src_repo)
+  restart_announce "$r" "autopilot:TICK-1"
+  [ "$(jq -r .status "$r/.autopilot-state/restart.json")" = "restarting" ]
+  [ "$(jq -r .epoch  "$r/.autopilot-state/restart.json")" = "1" ]
+  [ "$(jq -r .pid    "$r/.autopilot-state/restart.json")" = "$$" ]
+  restart_announce "$r" "dev-setup"
+  [ "$(jq -r .epoch  "$r/.autopilot-state/restart.json")" = "2" ]
+  [ "$(jq -r .actor  "$r/.autopilot-state/restart.json")" = "dev-setup" ]
+}
+
+@test "restart_ready flips status and keeps epoch" {
+  r=$(make_src_repo)
+  restart_announce "$r" "autopilot:TICK-1"
+  restart_ready "$r"
+  [ "$(jq -r .status "$r/.autopilot-state/restart.json")" = "ready" ]
+  [ "$(jq -r .epoch  "$r/.autopilot-state/restart.json")" = "1" ]
+}
+
+@test "restart_in_progress: live restarting=0, ready=1, dead writer=1, missing=1" {
+  r=$(make_src_repo)
+  run restart_in_progress "$r";  [ "$status" -ne 0 ]   # no file
+  restart_announce "$r" "autopilot:TICK-1"             # pid $$ — alive
+  run restart_in_progress "$r";  [ "$status" -eq 0 ]
+  restart_ready "$r"
+  run restart_in_progress "$r";  [ "$status" -ne 0 ]
+  restart_announce "$r" x
+  jq '.pid = 999999' "$r/.autopilot-state/restart.json" > "$TMP/rj" \
+    && mv "$TMP/rj" "$r/.autopilot-state/restart.json"
+  run restart_in_progress "$r";  [ "$status" -ne 0 ]   # dead writer ignored
+}
+
+@test "restart helpers are set -e safe (missing file, corrupt file, ready with no file)" {
+  r=$(make_src_repo)
+  run bash -c "set -euo pipefail
+    source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/verify.sh'
+    e=\$(restart_epoch '$r');  [ \"\$e\" = 0 ]      # missing file
+    restart_ready '$r'                              # ready with no file
+    mkdir -p '$r/.autopilot-state'
+    echo garbage > '$r/.autopilot-state/restart.json'
+    e=\$(restart_epoch '$r');  [ \"\$e\" = 0 ]      # corrupt file
+    restart_ready '$r'                              # ready on corrupt file
+    restart_announce '$r' set-e-actor               # announce over corrupt
+    restart_ready '$r'
+    echo done"
+  [ "$status" -eq 0 ]
+  [ "${lines[${#lines[@]}-1]}" = "done" ]
+}
+
+@test "restart_epoch: 0 when missing or corrupt, N otherwise" {
+  r=$(make_src_repo)
+  [ "$(restart_epoch "$r")" = "0" ]
+  restart_announce "$r" x
+  [ "$(restart_epoch "$r")" = "1" ]
+  echo garbage > "$r/.autopilot-state/restart.json"
+  [ "$(restart_epoch "$r")" = "0" ]
+}

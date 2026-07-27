@@ -142,7 +142,12 @@ verify_lock_acquire() {
           rm -rf "$lock.stale.$$"
           log_warn "Reclaimed stale verify lock (holder ${otick:-?}/pid $opid is dead)."
         else
-          # we grabbed a freshly re-taken live lock — put it back untouched
+          # we grabbed a freshly re-taken live lock — put it back untouched.
+          # Caveat: if a third party recreated $lock meanwhile, BSD mv of a dir
+          # onto an existing dir NESTS (lock/lock.stale.$$) instead of failing,
+          # so the `|| rm -rf` fallback is effectively dead code for that
+          # scenario. Residual: a transient double-hold that self-heals when
+          # the interloper releases — accepted (triple-coincidence race).
           mv "$lock.stale.$$" "$lock" 2>/dev/null || rm -rf "$lock.stale.$$"
         fi
       fi
@@ -153,7 +158,10 @@ verify_lock_acquire() {
     fi
     sleep "$poll"; waited=$((waited + poll))
   done
-  rm -rf "$lock".stale.* 2>/dev/null || true     # tidy orphans from killed reclaimers
+  # Tidy orphans from killed reclaimers. This can remove another waiter's
+  # in-flight moved-aside dir mid-validation — harmless in the dead-lock case,
+  # same coincidence class otherwise.
+  rm -rf "$lock".stale.* 2>/dev/null || true
   { printf '%s\n' "$$"; printf '%s\n' "$ticket"; date -u +%Y-%m-%dT%H:%M:%SZ; hostname; } > "$lock/owner"
   VERIFY_LOCK_REPO="$repo"
 }
@@ -171,4 +179,60 @@ verify_lock_release() {
 verify_lock_release_if_held() {
   [[ -n "${VERIFY_LOCK_REPO:-}" ]] && verify_lock_release "$VERIFY_LOCK_REPO"
   return 0
+}
+
+# ---- restart broadcast ------------------------------------------------------
+# One well-known file, <repo>/.autopilot-state/restart.json, announces service
+# restarts to every session sharing the env (no locks — broadcast only):
+#   { status: restarting|ready, actor, ts, epoch, pid }
+# `epoch` increments on each `restarting` write; readers compare epochs to know
+# a restart happened since they last looked. Missing/corrupt file = no signal.
+
+_restart_file() { printf '%s\n' "$1/.autopilot-state/restart.json"; }
+
+# restart_epoch <repo> — current epoch (0 when missing/corrupt). Callers run
+# under set -euo pipefail and use it in assignment position
+# (RESTART_EPOCH=$(restart_epoch …)), so it must ALWAYS exit 0: the `|| e=0`
+# guards the jq, and the final printf is the function's exit status.
+restart_epoch() {
+  local e
+  e=$(jq -r '.epoch // 0' "$(_restart_file "$1")" 2>/dev/null) || e=0
+  case "$e" in (''|*[!0-9]*) e=0;; esac
+  printf '%s\n' "$e"
+}
+
+# restart_announce <repo> <actor> — "I'm restarting: standby."
+restart_announce() {
+  local repo="$1" actor="$2" f epoch
+  f=$(_restart_file "$repo")
+  mkdir -p "$repo/.autopilot-state"
+  epoch=$(restart_epoch "$repo")
+  jq -n --arg actor "$actor" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --argjson epoch $((epoch + 1)) --argjson pid "$$" \
+        '{status:"restarting", actor:$actor, ts:$ts, epoch:$epoch, pid:$pid}' > "$f"
+}
+
+# restart_ready <repo> — "restart done: retry your latest failed steps."
+# Always exits 0 (set -e callers): a corrupt/vanished file just means there is
+# no announcement to flip, and `rm -f` of a missing tmp still exits 0.
+restart_ready() {
+  local f tmp
+  f=$(_restart_file "$1")
+  [[ -f "$f" ]] || return 0
+  tmp="$f.tmp.$$"
+  # shellcheck disable=SC2015  # || rm -f is cleanup, not else: exits 0 either way
+  jq '.status = "ready"' "$f" > "$tmp" 2>/dev/null && mv "$tmp" "$f" || rm -f "$tmp"
+}
+
+# restart_in_progress <repo> — 0 iff status==restarting AND the writer is alive
+# (a dead writer's stale "restarting" must not wedge health checks forever).
+# A predicate: call it in condition position (if/while/&&) — under set -e a
+# bare call would kill the caller on "no restart", which is the common case.
+restart_in_progress() {
+  local f status pid
+  f=$(_restart_file "$1")
+  status=$(jq -r '.status // empty' "$f" 2>/dev/null) || return 1
+  [[ "$status" == "restarting" ]] || return 1
+  pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || return 1
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
