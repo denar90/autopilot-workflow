@@ -60,10 +60,12 @@ Modes:
                             is already yours — but keeps the post-review one.)
   --full                    No checkpoints. Auto-approves plan; takes
                             AUTOPILOT_DEFAULT_ACTION (default 'pr') after review.
-  --verify                  Interactive-only. After review: compose+harden a test
-                            plan, merge into LOCAL main (guarded), health-check your
-                            /dev-setup env, and run agent-browser through the plan
-                            before the PR. Needs AUTOPILOT_HEALTHCHECK + APP_URL.
+  --verify                  Works with --interactive or --full. After review:
+                            compose+harden a test plan, merge into LOCAL main
+                            (guarded), health-check your /dev-setup env, and run
+                            agent-browser through the plan before the PR. In full
+                            mode it assumes the env is already running (no reload
+                            prompt). Needs AUTOPILOT_HEALTHCHECK + APP_URL.
 
 Env vars (see .autopilotrc.example):
   AUTOPILOT_MODE            interactive | full (overridden by CLI flag)
@@ -103,11 +105,11 @@ INPUT="$1"
 export AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION
 log_info "Mode: $AUTOPILOT_MODE"
 
-# The --verify pipeline attaches to a dev env you run and merges into local main,
-# so it needs a human in the loop — reject it in full mode up front.
+# --verify works in both modes. In full mode there's no human to reload the env,
+# so it assumes your /dev-setup env is already up (and hot-reloads) and just
+# health-checks it — warn about that expectation up front.
 if [[ "${AUTOPILOT_VERIFY:-off}" == "on" && "$AUTOPILOT_MODE" == "full" ]]; then
-  log_err "--verify is interactive-only (it attaches to your /dev-setup env and merges into local main). Run without --full."
-  exit 2
+  log_warn "--verify in full mode: your /dev-setup env must already be running and serving local main (no reload prompt). It will still merge into local main and health-check before the browser run."
 fi
 
 # Resolve the repo root from wherever we're invoked. `git rev-parse` handles
@@ -325,9 +327,15 @@ if verify_enabled; then
 
   if need env_verify_done; then
     export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
-    # Attach mode: you must reload your /dev-setup env to serve the merged main.
-    printf '%s ' "Reload your /dev-setup env for local '$(default_branch "$SOURCE_REPO")', then press Enter to health-check (or type 'skip'): " > /dev/tty 2>/dev/null || true
-    IFS= read -r _vreply < /dev/tty 2>/dev/null || _vreply="skip"
+    # Attach mode: the /dev-setup env must serve the merged main. In interactive mode
+    # prompt you to reload it; in full mode assume it's up / hot-reloads.
+    _vreply=""
+    if [[ "$AUTOPILOT_MODE" != "full" ]]; then
+      printf '%s ' "Reload your /dev-setup env for local '$(default_branch "$SOURCE_REPO")', then press Enter to health-check (or type 'skip'): " > /dev/tty 2>/dev/null || true
+      IFS= read -r _vreply < /dev/tty 2>/dev/null || _vreply="skip"
+    else
+      log_info "Full mode: assuming the /dev-setup env is up and serving local main — health-checking."
+    fi
     if [[ "$_vreply" == "skip" ]]; then
       log_warn "Skipping env verification at your request."
     elif env_healthy; then

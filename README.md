@@ -186,14 +186,14 @@ Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-b
 
 ### Verify pipeline (`--verify`)
 
-`--verify` (or `AUTOPILOT_VERIFY=on`) adds an **interactive, single-machine** verification stage between the review checkpoint and the PR:
+`--verify` (or `AUTOPILOT_VERIFY=on`) adds a **single-machine** verification stage between the review checkpoint and the PR (works with `--interactive` or `--full`):
 
 1. **Test plan** — compose a manual test plan from the ticket + diff, have **codex** cross-review it, then refine it to `.autopilot/test-plan.md`.
 2. **Local-main merge** — merge the branch into your source checkout's **local `main`** with agent conflict-resolution, then run `AUTOPILOT_VERIFY_CMD`. Guarded: it requires a clean tree, backs up `main`, **hard-resets** on an unresolvable conflict or failing verify, and **never pushes**.
 3. **Env verify** — you reload your `/dev-setup` env (running in another terminal, off local `main`) when prompted; autopilot health-checks it via `AUTOPILOT_HEALTHCHECK`, then drives **agent-browser** (`AUTOPILOT_BROWSER_CMD`, against `AUTOPILOT_APP_URL`) through the test plan, recording `.autopilot/test-results.md` + screenshots.
 4. **PR** — the normal PR step.
 
-**Why interactive-only:** it attaches to an env *you* run and mutates your local `main`, with reload coordination in the loop — so `--full --verify` is rejected. Set `AUTOPILOT_HEALTHCHECK` + `AUTOPILOT_APP_URL`, and have `agent-browser` on PATH. The env/browser steps are **advisory** (recorded, not a hard gate); the local-main merge is **not** (a bad merge fails the run and is reset).
+**Modes:** in `--interactive` it prompts you to reload the env before the health-check; in `--full` it skips the prompt and assumes the env is already running and hot-reloading local `main` (so the browser step tests stale code if it isn't). Either way it attaches to an env *you* run and mutates your local `main`. Set `AUTOPILOT_HEALTHCHECK` + `AUTOPILOT_APP_URL`, and have `agent-browser` on PATH. The env/browser steps are **advisory** (recorded, not a hard gate); the local-main merge is **not** (a bad merge fails the run and is reset).
 
 ## Resuming after interruption
 
