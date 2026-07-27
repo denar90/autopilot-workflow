@@ -171,6 +171,39 @@ teardown() {
   [ "$(sed -n 2p "$r/.git/autopilot-verify.lock/owner")" = "TICK-3" ]
 }
 
+@test "_verify_lock_dir resolves the common git dir from a linked worktree" {
+  r=$(make_src_repo)
+  git -C "$r" worktree add -q "$TMP/wt" feat
+  main_lock=$(_verify_lock_dir "$r")
+  wt_lock=$(_verify_lock_dir "$TMP/wt")
+  # macOS mktemp paths differ as /var vs /private/var — compare physical paths
+  [ "$(cd "${main_lock%/*}" && pwd -P)/${main_lock##*/}" = "$(cd "${wt_lock%/*}" && pwd -P)/${wt_lock##*/}" ]
+  [ "$(cd "${main_lock%/*}" && pwd -P)" = "$(cd "$r/.git" && pwd -P)" ]
+}
+
+@test "verify_lock_acquire survives set -euo pipefail while contending" {
+  r=$(make_src_repo)
+  run bash -c "set -euo pipefail
+    source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/verify.sh'
+    mkdir '$r/.git/autopilot-verify.lock'
+    ( sleep 1 && rm -rf '$r/.git/autopilot-verify.lock' ) &
+    AUTOPILOT_LOCK_POLL=1 verify_lock_acquire '$r' TICK-E
+    verify_lock_release '$r'"
+  [ "$status" -eq 0 ]
+  [ ! -d "$r/.git/autopilot-verify.lock" ]
+}
+
+@test "verify_lock_acquire waits on an ownerless lock instead of reclaiming it" {
+  r=$(make_src_repo)
+  mkdir "$r/.git/autopilot-verify.lock"
+  ( sleep 2; rm -rf "$r/.git/autopilot-verify.lock" ) &
+  start=$SECONDS
+  AUTOPILOT_LOCK_POLL=1 verify_lock_acquire "$r" TICK-O
+  waited=$((SECONDS - start))
+  [ "$waited" -ge 1 ]                            # stood by, did not reclaim early
+  [ "$(sed -n 2p "$r/.git/autopilot-verify.lock/owner")" = "TICK-O" ]
+}
+
 @test "verify_lock_release removes only our own lock" {
   r=$(make_src_repo)
   verify_lock_acquire "$r" TICK-1

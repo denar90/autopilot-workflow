@@ -95,6 +95,13 @@ verify_reset_local_main() {
 # primitive (no flock on macOS bash 3.2). Waiters stand by and start the moment
 # the lock frees; a dead holder's lock is reclaimed. Poll every
 # AUTOPILOT_LOCK_POLL seconds (default 5), heartbeat-log every ~60s.
+# verify_lock_acquire must run in the TOP-LEVEL shell — not a subshell or
+# $(...) — or VERIFY_LOCK_REPO can't propagate and the trap-safe release
+# (verify_lock_release_if_held) silently loses coverage.
+# kill -0 caveats: EPERM counts as failure, so a live holder owned by ANOTHER
+# user looks dead (all autopilot instances run as one user, so acceptable);
+# conversely a recycled pid makes a dead holder look live — waiters then stand
+# by until the recycled process exits.
 
 # _verify_lock_dir <source_repo> — print the lock dir (worktree-safe: linked
 # worktrees share the common git dir, so all checkouts contend on one lock).
@@ -109,26 +116,44 @@ _verify_lock_dir() {
 }
 
 # verify_lock_acquire <source_repo> <ticket> — blocks until the lock is ours.
+# Every $(sed …) carries `|| true`: callers run under set -euo pipefail, and
+# the owner file legitimately vanishes between a failed mkdir and the read
+# (holder released, or holder hasn't written it yet) — that must mean "keep
+# polling", never "die".
 verify_lock_acquire() {
-  local repo="$1" ticket="$2" lock poll="${AUTOPILOT_LOCK_POLL:-5}" waited=0 opid otick
+  local repo="$1" ticket="$2" lock poll="${AUTOPILOT_LOCK_POLL:-5}" waited=0 opid otick spid
+  case "$poll" in ''|*[!0-9]*|0) poll=5 ;; esac
   lock=$(_verify_lock_dir "$repo")
   while ! mkdir "$lock" 2>/dev/null; do
-    opid=$(sed -n 1p "$lock/owner" 2>/dev/null)
-    otick=$(sed -n 2p "$lock/owner" 2>/dev/null)
+    [ -d "${lock%/*}" ] || { log_err "verify lock parent gone: ${lock%/*}"; return 1; }
+    opid=$(sed -n 1p "$lock/owner" 2>/dev/null || true)
+    otick=$(sed -n 2p "$lock/owner" 2>/dev/null || true)
     if [[ -n "$opid" && "$opid" == "$$" ]]; then
+      VERIFY_LOCK_REPO="$repo"
       return 0                                   # re-entrant (resumed run)
     fi
     if [[ -n "$opid" ]] && ! kill -0 "$opid" 2>/dev/null; then
-      log_warn "Reclaiming stale verify lock (holder ${otick:-?}/pid $opid is dead)."
-      # mv-then-remove so two waiters can't both delete a freshly re-taken lock
-      mv "$lock" "$lock.stale.$$" 2>/dev/null && rm -rf "$lock.stale.$$"
+      # mv-then-validate: the mv is atomic, but between our dead-pid read and
+      # the mv another waiter may have reclaimed AND reacquired — so confirm
+      # what we moved really is the dead holder's lock before destroying it.
+      if mv "$lock" "$lock.stale.$$" 2>/dev/null; then
+        spid=$(sed -n 1p "$lock.stale.$$/owner" 2>/dev/null || true)
+        if [[ "$spid" == "$opid" ]]; then
+          rm -rf "$lock.stale.$$"
+          log_warn "Reclaimed stale verify lock (holder ${otick:-?}/pid $opid is dead)."
+        else
+          # we grabbed a freshly re-taken live lock — put it back untouched
+          mv "$lock.stale.$$" "$lock" 2>/dev/null || rm -rf "$lock.stale.$$"
+        fi
+      fi
       continue
     fi
     if [ $((waited % 60)) -eq 0 ]; then
-      log_info "Verify lock held by ${otick:-?} (pid ${opid:-?}) — standing by…"
+      log_info "Verify lock held by ${otick:-?} (pid ${opid:-?}) at $lock — standing by…"
     fi
     sleep "$poll"; waited=$((waited + poll))
   done
+  rm -rf "$lock".stale.* 2>/dev/null || true     # tidy orphans from killed reclaimers
   { printf '%s\n' "$$"; printf '%s\n' "$ticket"; date -u +%Y-%m-%dT%H:%M:%SZ; hostname; } > "$lock/owner"
   VERIFY_LOCK_REPO="$repo"
 }
@@ -137,7 +162,7 @@ verify_lock_acquire() {
 verify_lock_release() {
   local lock
   lock=$(_verify_lock_dir "$1")
-  [[ "$(sed -n 1p "$lock/owner" 2>/dev/null)" == "$$" ]] || return 0
+  [[ "$(sed -n 1p "$lock/owner" 2>/dev/null || true)" == "$$" ]] || return 0
   rm -rf "$lock"
   VERIFY_LOCK_REPO=""
 }
