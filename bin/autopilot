@@ -312,7 +312,7 @@ if verify_enabled; then
     # Tell other sessions sharing the env that main is about to churn. Best-effort:
     # restart_announce may return 1 (jq/mv failure) and must not kill the run.
     restart_announce "$SOURCE_REPO" "autopilot:$TICKET" || log_warn "could not write restart broadcast"
-    vbackup=$(verify_merge_to_local_main "$SOURCE_REPO" "$vbranch"); vmrc=$?
+    vmrc=0; vbackup=$(verify_merge_to_local_main "$SOURCE_REPO" "$vbranch") || vmrc=$?
     case "$vmrc" in
       0) log_info "Merged '$vbranch' into local '$VMAIN' (clean)." ;;
       2)
