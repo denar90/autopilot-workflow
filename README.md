@@ -132,6 +132,10 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_VERIFY_CMD` | `make check test` | Run at end of implement + after each fixer cycle |
 | `AUTOPILOT_VISUAL` | `auto` | Visual verification of UI tasks (after review, before merge). `auto` = run but skip non-UI changes; `on` = always; `off` = never. |
 | `AUTOPILOT_APP_CMD` | (none) | How the visual phase launches the app. Empty → agent uses the project's run-skill/dev script. |
+| `AUTOPILOT_VERIFY` | `off` | `on` (or `--verify`) enables the interactive verify pipeline: test plan → local-main merge → env health-check → agent-browser → PR. |
+| `AUTOPILOT_HEALTHCHECK` | (none) | Command that exits 0 when your attached `/dev-setup` env is up (e.g. `curl -fsS localhost:3000/health`). Required for `--verify`. |
+| `AUTOPILOT_APP_URL` | (none) | Base URL agent-browser drives during `--verify` (e.g. `http://localhost:3000`). |
+| `AUTOPILOT_BROWSER_CMD` | `agent-browser` | Browser-automation CLI for `--verify`. Skipped if the binary is absent. |
 | `AUTOPILOT_SETUP_CMD` | (none) | Run inside fresh worktree (e.g. `pnpm install`) |
 | `AUTOPILOT_SYMLINKS` | (none) | Newline list of paths to symlink from source repo (`.env`, `.mcp.json`) |
 | `LINEAR_API_KEY` | (none) | Linear personal key (`lin_api_…`). Enables the headless REST fetch path (recommended for `--full`/CI); without it the fetch needs an authenticated Linear MCP. Keep it out of committed files. |
@@ -154,7 +158,7 @@ Whichever agent you choose, it must have a Linear MCP server installed and authe
 ## Phase order
 
 ```
-worktree → research → plan → [checkpoint] → implement → [per-commit review] → review (×AUTOPILOT_REVIEW_CYCLES, default 2) → visual-verify → [checkpoint] → merge|pr|preview|hold
+worktree → research → plan → [checkpoint] → implement → [per-commit review] → review (×AUTOPILOT_REVIEW_CYCLES, default 2) → visual-verify → [checkpoint] → [--verify: test-plan → local-main merge → env-verify] → merge|pr|preview|hold
 ```
 
 With `AUTOPILOT_COMMIT_REVIEW=on`, a **per-commit review** runs first (after implement, before the cycle): each new commit is reviewed individually on the cheaper review model, flagging only issues still present at `HEAD`; findings feed the same fixer. It's opt-in (N extra calls, capped at 20) and advisory.
@@ -179,6 +183,17 @@ After review converges, the `visual-verify` phase checks UI work against the tic
 - **Findings:** unmet criteria become `open` items (`source:"visual"`) the fixer addresses, then it re-verifies (bounded to 2 passes). A `.autopilot/visual-report.md` and the screenshots are surfaced at the review checkpoint.
 
 Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-browser` skill or a Playwright MCP) and a launchable app. It's advisory — a phase error warns and continues rather than aborting the run.
+
+### Verify pipeline (`--verify`)
+
+`--verify` (or `AUTOPILOT_VERIFY=on`) adds an **interactive, single-machine** verification stage between the review checkpoint and the PR:
+
+1. **Test plan** — compose a manual test plan from the ticket + diff, have **codex** cross-review it, then refine it to `.autopilot/test-plan.md`.
+2. **Local-main merge** — merge the branch into your source checkout's **local `main`** with agent conflict-resolution, then run `AUTOPILOT_VERIFY_CMD`. Guarded: it requires a clean tree, backs up `main`, **hard-resets** on an unresolvable conflict or failing verify, and **never pushes**.
+3. **Env verify** — you reload your `/dev-setup` env (running in another terminal, off local `main`) when prompted; autopilot health-checks it via `AUTOPILOT_HEALTHCHECK`, then drives **agent-browser** (`AUTOPILOT_BROWSER_CMD`, against `AUTOPILOT_APP_URL`) through the test plan, recording `.autopilot/test-results.md` + screenshots.
+4. **PR** — the normal PR step.
+
+**Why interactive-only:** it attaches to an env *you* run and mutates your local `main`, with reload coordination in the loop — so `--full --verify` is rejected. Set `AUTOPILOT_HEALTHCHECK` + `AUTOPILOT_APP_URL`, and have `agent-browser` on PATH. The env/browser steps are **advisory** (recorded, not a hard gate); the local-main merge is **not** (a bad merge fails the run and is reset).
 
 ## Resuming after interruption
 

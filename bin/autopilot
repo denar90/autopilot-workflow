@@ -41,7 +41,7 @@ source "$AUTOPILOT_ROOT/lib/phase06.sh"
 
 usage() {
   cat <<EOF
-Usage: autopilot [--interactive | --full] <linear-url-or-id | plan-file.md>
+Usage: autopilot [--interactive | --full] [--verify] <linear-url-or-id | plan-file.md>
 
 Runs the ralph-loop from worktree creation through merge. Resumable: re-run to
 continue from the last completed phase.
@@ -60,6 +60,10 @@ Modes:
                             is already yours — but keeps the post-review one.)
   --full                    No checkpoints. Auto-approves plan; takes
                             AUTOPILOT_DEFAULT_ACTION (default 'pr') after review.
+  --verify                  Interactive-only. After review: compose+harden a test
+                            plan, merge into LOCAL main (guarded), health-check your
+                            /dev-setup env, and run agent-browser through the plan
+                            before the PR. Needs AUTOPILOT_HEALTHCHECK + APP_URL.
 
 Env vars (see .autopilotrc.example):
   AUTOPILOT_MODE            interactive | full (overridden by CLI flag)

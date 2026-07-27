@@ -71,6 +71,16 @@ AUTOPILOT_VERIFY_CMD="make check test"
 # e.g. AUTOPILOT_METRICS_SINK="curl -sS -X POST -d @- https://your-endpoint"
 AUTOPILOT_METRICS_SINK=""
 
+# --verify pipeline (interactive-only; also toggled by the --verify flag). After
+# review: compose+harden a test plan, merge into LOCAL main (guarded, never pushed),
+# health-check your /dev-setup env, and run agent-browser through the plan before PR.
+: "${AUTOPILOT_VERIFY:=off}"
+# Command that exits 0 when your attached dev env is up (required by --verify):
+AUTOPILOT_HEALTHCHECK=""   # e.g. "curl -fsS localhost:3000/health && curl -fsS localhost:4000/health"
+# Base URL agent-browser drives, and the browser CLI itself:
+AUTOPILOT_APP_URL=""       # e.g. "http://localhost:3000"
+: "${AUTOPILOT_BROWSER_CMD:=agent-browser}"
+
 # Visual verification of UI tasks (runs after review converges, before merge).
 # auto = run, but the agent skips changes with no user-facing UI; on = always
 # verify; off = never run the phase.
