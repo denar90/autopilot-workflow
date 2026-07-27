@@ -365,6 +365,13 @@ if verify_enabled; then
     if [[ "$_vreply" == "skip" ]]; then
       log_warn "Skipping env verification at your request."
     elif env_healthy; then
+      # Flip OUR "restarting" announcement to ready BEFORE the browser phase: the
+      # merge+reload window it protects is over (env is healthy; the verify lock
+      # still serializes other autopilot instances). Otherwise the phase agent
+      # would see our own status:"restarting" for its whole run and either
+      # suppress genuine failures or wait for a ready that can't arrive while
+      # we're blocked on run_phase. Pid-scoped: a foreign announce is untouched.
+      restart_ready "$SOURCE_REPO"
       if browser_available && [[ -n "$AUTOPILOT_APP_URL" ]]; then
         run_phase 09-browser-verify review || log_warn "browser-verify errored (advisory); continuing."
         log_ok "Test results: $WT/.autopilot/test-results.md"

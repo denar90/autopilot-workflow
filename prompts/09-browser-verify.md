@@ -26,11 +26,16 @@ human at the PR step, not treated as a hard gate. Be specific; screenshots are e
 ## Environment restarts mid-run
 
 The env is shared; another session may restart services while you test.
-`{{RESTART_FILE}}` (JSON) carries `{status, epoch}`; your starting epoch is
-`{{RESTART_EPOCH}}`.
+`{{RESTART_FILE}}` (JSON) carries `{status, actor, ts, epoch, pid}`; your
+starting epoch is `{{RESTART_EPOCH}}`. A missing or unparsable file means no
+restart — proceed normally. For steps caught by a restart, this section
+overrides the earlier "record it as a failure with the reason and continue"
+rule: a step observed failing during a fresh restart is retried per the rule
+below, not recorded as FAILED on first observation.
 
 - Before declaring any step FAILED, re-read that file. If `epoch` >
   `{{RESTART_EPOCH}}`: the env restarted under you. Wait until `status` is
   `ready`, re-run the failed step once, and record the second result with a
   note "re-run after env restart (epoch N)".
-- Never report a failure observed while `status` was `restarting`.
+- Never report a failure observed while `status` was `restarting` at an epoch
+  greater than `{{RESTART_EPOCH}}`.

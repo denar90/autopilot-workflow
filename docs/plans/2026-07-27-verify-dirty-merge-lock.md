@@ -615,6 +615,23 @@ The env is shared; another session may restart services while you test.
 - Never report a failure observed while `status` was `restarting`.
 ```
 
+> **Errata (from review):** as written, our OWN `restart_announce` (merge block)
+> leaves `status:"restarting"` at epoch == RESTART_EPOCH for the entire browser
+> phase (`restart_ready` only ran after `run_phase`), so the bare "never report
+> while restarting" rule would suppress every genuine failure or deadlock the
+> agent waiting for a ready that can't arrive. Fixed both sides: bin/autopilot
+> flips our announcement to ready right after the `env_healthy` gate and BEFORE
+> `run_phase 09-browser-verify` (the protected merge+reload window is over; the
+> verify lock still serializes other instances; the post-fi and EXIT-trap
+> `restart_ready` calls remain as idempotent backstops), and the prompt's
+> never-report rule is scoped to fresh epochs (`restarting` at epoch >
+> RESTART_EPOCH) as a strict companion of the epoch-grew rule. The prompt also
+> states precedence (this section overrides the earlier "record it as a failure
+> and continue" rule for steps caught by a restart) and missing-file semantics
+> (missing/unparsable file = no restart, proceed normally). Placeholders use the
+> repo's `{{VAR}}` envsubst convention, and the epoch capture happens after the
+> foreign-restart standby loop for a fresher baseline.
+
 **Step 3: Verify**
 
 Run: `bash -n bin/autopilot && bats tests/`
