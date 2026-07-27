@@ -242,6 +242,13 @@ git commit -m "feat(verify): allow in-place merge over dirty source repo (git gu
 
 ### Task 4: Cross-instance verify lock with standby
 
+> **Errata (from Task 3 review):** the code below hardcodes `$repo/.git/…`,
+> which breaks when the source repo is a linked worktree (`.git` is a file).
+> Implement the lock dir as `$(git -C "$repo" rev-parse --git-common-dir)/autopilot-verify.lock`
+> (resolve once into a local, note --git-common-dir may print a relative path —
+> resolve against `$repo`). Tests on the primary-checkout fixture may still
+> assert via `$r/.git/…`, which is the same location there.
+
 **Files:**
 - Modify: `lib/verify.sh` (append)
 - Test: `tests/test_verify.bats`
