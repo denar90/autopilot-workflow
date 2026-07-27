@@ -28,9 +28,10 @@ env_healthy() {
 #   0  clean merge (main now contains the branch)
 #   2  merge hit conflicts — main is left mid-merge for the caller's resolver
 #      phase; on any later failure the caller resets to the printed backup SHA
-#   1  a precondition failed (WIP overlap, unknown branch) — nothing changed
+#   1  a precondition failed (WIP overlap, unknown branch) — nothing changed,
+#      and the repo is back on whatever was checked out before the call
 verify_merge_to_local_main() {
-  local repo="$1" branch="$2" main backup
+  local repo="$1" branch="$2" main backup orig merr
   main=$(default_branch "$repo")
   if [[ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]]; then
     log_warn "Source repo $repo has WIP — merging in-place (git refuses on overlap)."
@@ -40,15 +41,21 @@ verify_merge_to_local_main() {
   backup=$(git -C "$repo" rev-parse "$main" 2>/dev/null) \
     || { log_err "Local branch '$main' not found in $repo."; return 1; }
   printf '%s\n' "$backup"    # restore point for the caller
+  orig=$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null || git -C "$repo" rev-parse HEAD)
   git -C "$repo" checkout "$main" >/dev/null 2>&1 \
     || { log_err "Could not checkout '$main' in $repo — WIP overlaps branch differences, or it's checked out elsewhere."; return 1; }
-  if git -C "$repo" merge --no-ff "$branch" -m "verify-merge: $branch" >/dev/null 2>&1; then
+  if merr=$(git -C "$repo" merge --no-ff "$branch" -m "verify-merge: $branch" 2>&1); then
     return 0
   fi
   # Distinguish a mid-merge conflict (resolver's job) from an outright refusal
-  # (WIP overlaps merged files — git aborted, tree untouched).
-  [[ -e "$repo/.git/MERGE_HEAD" ]] && return 2
-  log_err "Merge refused — WIP overlaps files '$branch' changes. Commit or stash those files."
+  # (WIP overlaps merged files — git aborted, tree untouched). rev-parse, not a
+  # .git/MERGE_HEAD path test: in a linked worktree .git is a file.
+  git -C "$repo" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && return 2
+  # Refusal: undo the checkout so the repo is exactly as we found it. The forward
+  # checkout succeeded with this WIP, so the way back succeeds too.
+  git -C "$repo" checkout "$orig" >/dev/null 2>&1 || true
+  log_err "Merge refused in $repo: $merr"
+  log_err "WIP overlaps files '$branch' changes — commit or stash those files."
   return 1
 }
 

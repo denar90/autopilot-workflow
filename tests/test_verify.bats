@@ -110,6 +110,7 @@ teardown() {
 
 @test "verify_merge_to_local_main returns 1 and changes nothing when WIP overlaps" {
   r=$(make_src_repo)
+  git -C "$r" checkout -q -b work              # start off-main: refusal must put us back here
   printf 'base\nlocal wip\n' > "$r/file.txt"   # WIP on the file feat changes
   before=$(git -C "$r" rev-parse main)
   run verify_merge_to_local_main "$r" feat
@@ -117,6 +118,9 @@ teardown() {
   [ "$(git -C "$r" rev-parse main)" = "$before" ]
   grep -q "local wip" "$r/file.txt"            # WIP untouched
   [ ! -e "$r/.git/MERGE_HEAD" ]                # not left mid-merge
+  run git -C "$r" rev-parse -q --verify MERGE_HEAD
+  [ "$status" -ne 0 ]                          # same contract, worktree-safe form
+  [ "$(git -C "$r" symbolic-ref --short HEAD)" = "work" ]   # original branch restored
 }
 
 @test "verify_merge_to_local_main still returns 2 on real conflicts (clean tree)" {
