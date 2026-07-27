@@ -132,6 +132,18 @@ teardown() {
   [ -e "$r/.git/MERGE_HEAD" ]                  # left mid-merge for the resolver
 }
 
+@test "verify_merge_to_local_main refuses a repo that is already mid-merge" {
+  r=$(make_src_repo)
+  printf 'base\nmain change\n' > "$r/file.txt"
+  git -C "$r" commit -q -am "main side"
+  git -C "$r" merge --no-ff feat -m m >/dev/null 2>&1 || true   # leave main mid-conflict
+  git -C "$r" rev-parse -q --verify MERGE_HEAD >/dev/null       # sanity: fixture is mid-merge
+  run verify_merge_to_local_main "$r" feat
+  [ "$status" -eq 1 ]
+  git -C "$r" rev-parse -q --verify MERGE_HEAD >/dev/null       # MERGE_HEAD untouched
+  [[ "$output" == *"mid-merge"* ]]
+}
+
 @test "verify_lock_acquire takes a free lock and records owner pid" {
   r=$(make_src_repo)
   verify_lock_acquire "$r" TICK-1

@@ -329,7 +329,7 @@ if verify_enabled; then
     esac
     # The merged main must still pass verification; else undo the merge entirely.
     if ! ( cd "$SOURCE_REPO" && eval "$AUTOPILOT_VERIFY_CMD" ); then
-      log_err "Verification failed on merged local '$VMAIN' — hard-resetting main to its pre-merge state."
+      log_err "Verification failed on merged local '$VMAIN' — rolling back main to its pre-merge state."
       verify_reset_local_main "$SOURCE_REPO" "$vbackup" || log_err "rollback incomplete — inspect $SOURCE_REPO manually."
       git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true
       exit 1

@@ -28,11 +28,19 @@ env_healthy() {
 #   0  clean merge (main now contains the branch)
 #   2  merge hit conflicts — main is left mid-merge for the caller's resolver
 #      phase; on any later failure the caller resets to the printed backup SHA
-#   1  a precondition failed (WIP overlap, unknown branch) — nothing changed,
+#   1  a precondition failed (mid-merge repo, WIP overlap, unknown branch) — nothing changed,
 #      and the repo is back on whatever was checked out before the call
 verify_merge_to_local_main() {
   local repo="$1" branch="$2" main backup orig merr
   main=$(default_branch "$repo")
+  # Pre-flight: never start over an existing in-progress merge (e.g. a SIGKILLed
+  # instance mid-conflict-resolution). Without this, the same-branch checkout
+  # below silently clears MERGE_HEAD and the run dies with a misleading
+  # "WIP overlaps" refusal instead of surfacing the real state.
+  if git -C "$repo" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    log_err "Source repo $repo is mid-merge — resolve or abort it first."
+    return 1
+  fi
   if [[ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]]; then
     log_warn "Source repo $repo has WIP — merging in-place (git refuses on overlap)."
   fi
