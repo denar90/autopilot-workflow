@@ -340,6 +340,8 @@ if verify_enabled; then
 
   if need env_verify_done; then
     export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
+    RESTART_EPOCH=$(restart_epoch "$SOURCE_REPO")
+    export RESTART_EPOCH RESTART_FILE="$SOURCE_REPO/.autopilot-state/restart.json"
     # Attach mode: the /dev-setup env must serve the merged main. In interactive mode
     # prompt you to reload it; in full mode assume it's up / hot-reloads.
     _vreply=""

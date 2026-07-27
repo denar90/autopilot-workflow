@@ -22,3 +22,15 @@ record the results. The ONLY files you write are `.autopilot/test-results.md` an
 Do not edit source or git state. If a step can't run (env down, route missing), record
 it as a failure with the reason and continue. Exit 0 — results are recorded for the
 human at the PR step, not treated as a hard gate. Be specific; screenshots are evidence.
+
+## Environment restarts mid-run
+
+The env is shared; another session may restart services while you test.
+`{{RESTART_FILE}}` (JSON) carries `{status, epoch}`; your starting epoch is
+`{{RESTART_EPOCH}}`.
+
+- Before declaring any step FAILED, re-read that file. If `epoch` >
+  `{{RESTART_EPOCH}}`: the env restarted under you. Wait until `status` is
+  `ready`, re-run the failed step once, and record the second result with a
+  note "re-run after env restart (epoch N)".
+- Never report a failure observed while `status` was `restarting`.
