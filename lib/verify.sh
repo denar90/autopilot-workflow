@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # --verify pipeline helpers: agent-browser gate, dev-env health-check, and the
-# guarded merge of the feature branch into LOCAL main. Requires lib/ui.sh and
-# lib/config.sh (default_branch). Interactive-only — see docs/plans/2026-07-27-*.
+# guarded merge of the feature branch into LOCAL main. The merge is WIP-safe:
+# it runs in-place over a dirty tree, and git itself refuses (changing nothing)
+# when WIP overlaps files the merge would touch. Requires lib/ui.sh and
+# lib/config.sh (default_branch). See docs/plans/2026-07-27-*.
 
 # browser_available — true when AUTOPILOT_BROWSER_CMD is set and its binary (the
 # first word) resolves on PATH. Like codex_available, an empty value disables it.
@@ -19,18 +21,19 @@ env_healthy() {
 
 # verify_merge_to_local_main <source_repo> <branch>
 # Merge <branch> into the source repo's LOCAL main, guarded so a failure never
-# leaves main half-merged and NEVER pushes. On success stdout is the pre-merge
+# leaves main half-merged and NEVER pushes. WIP in the repo is allowed: checkout
+# and merge run in-place, and git itself refuses when WIP overlaps files they
+# would touch (nothing changes on refusal). On success stdout is the pre-merge
 # main SHA (a restore point). Returns:
 #   0  clean merge (main now contains the branch)
 #   2  merge hit conflicts — main is left mid-merge for the caller's resolver
 #      phase; on any later failure the caller resets to the printed backup SHA
-#   1  a precondition failed (dirty tree, unknown branch) — nothing changed
+#   1  a precondition failed (WIP overlap, unknown branch) — nothing changed
 verify_merge_to_local_main() {
   local repo="$1" branch="$2" main backup
   main=$(default_branch "$repo")
   if [[ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]]; then
-    log_err "Source repo $repo has uncommitted changes — commit or stash before --verify merges into local $main."
-    return 1
+    log_warn "Source repo $repo has WIP — merging in-place (git refuses on overlap)."
   fi
   git -C "$repo" rev-parse --verify "$branch" >/dev/null 2>&1 \
     || { log_err "Branch '$branch' not found in $repo."; return 1; }
@@ -38,11 +41,15 @@ verify_merge_to_local_main() {
     || { log_err "Local branch '$main' not found in $repo."; return 1; }
   printf '%s\n' "$backup"    # restore point for the caller
   git -C "$repo" checkout "$main" >/dev/null 2>&1 \
-    || { log_err "Could not checkout '$main' in $repo (checked out elsewhere?)."; return 1; }
+    || { log_err "Could not checkout '$main' in $repo — WIP overlaps branch differences, or it's checked out elsewhere."; return 1; }
   if git -C "$repo" merge --no-ff "$branch" -m "verify-merge: $branch" >/dev/null 2>&1; then
     return 0
   fi
-  return 2   # conflicts — caller runs the resolver, then verifies or resets
+  # Distinguish a mid-merge conflict (resolver's job) from an outright refusal
+  # (WIP overlaps merged files — git aborted, tree untouched).
+  [[ -e "$repo/.git/MERGE_HEAD" ]] && return 2
+  log_err "Merge refused — WIP overlaps files '$branch' changes. Commit or stash those files."
+  return 1
 }
 
 # verify_reset_local_main <source_repo> <backup_sha>

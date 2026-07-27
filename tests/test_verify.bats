@@ -98,3 +98,32 @@ teardown() {
   run verify_reset_local_main "$r" deadbeef    # bogus backup SHA: every reset fails
   [ "$status" -ne 0 ]
 }
+
+@test "verify_merge_to_local_main merges over non-overlapping WIP" {
+  r=$(make_src_repo)
+  printf 'wip\n' > "$r/wip.txt"
+  run verify_merge_to_local_main "$r" feat
+  [ "$status" -eq 0 ]
+  grep -q "feat change" "$r/file.txt"          # merged
+  [ "$(cat "$r/wip.txt")" = "wip" ]            # WIP intact
+}
+
+@test "verify_merge_to_local_main returns 1 and changes nothing when WIP overlaps" {
+  r=$(make_src_repo)
+  printf 'base\nlocal wip\n' > "$r/file.txt"   # WIP on the file feat changes
+  before=$(git -C "$r" rev-parse main)
+  run verify_merge_to_local_main "$r" feat
+  [ "$status" -eq 1 ]
+  [ "$(git -C "$r" rev-parse main)" = "$before" ]
+  grep -q "local wip" "$r/file.txt"            # WIP untouched
+  [ ! -e "$r/.git/MERGE_HEAD" ]                # not left mid-merge
+}
+
+@test "verify_merge_to_local_main still returns 2 on real conflicts (clean tree)" {
+  r=$(make_src_repo)
+  printf 'base\nmain change\n' > "$r/file.txt"
+  git -C "$r" commit -q -am "main side"
+  run verify_merge_to_local_main "$r" feat
+  [ "$status" -eq 2 ]
+  [ -e "$r/.git/MERGE_HEAD" ]                  # left mid-merge for the resolver
+}
