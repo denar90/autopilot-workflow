@@ -49,17 +49,28 @@ verify_merge_to_local_main() {
 # Undo a verify-merge: abort any in-progress merge, then move main back to
 # <backup> WITHOUT destroying WIP. `reset --keep` preserves uncommitted changes
 # and refuses to clobber; if it refuses, stash WIP (incl. untracked), hard-reset,
-# and restore the stash. Invariant: a failed verify never destroys WIP.
+# and restore the stash. Invariant: a failed verify never destroys WIP — so if
+# the abort itself fails (still mid-merge) we stop rather than reset --hard over
+# tracked changes. Returns 0 when main is back at <backup>, 1 when it is not.
 verify_reset_local_main() {
-  local repo="$1" backup="$2" before after
+  local repo="$1" backup="$2" before after rc=0
   git -C "$repo" merge --abort >/dev/null 2>&1 || true
+  if git -C "$repo" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    log_err "merge --abort failed in $repo — resolve or abort the merge manually; main NOT reset to $backup."
+    return 1
+  fi
   git -C "$repo" reset --keep "$backup" >/dev/null 2>&1 && return 0
   before=$(git -C "$repo" stash list 2>/dev/null | wc -l)
   git -C "$repo" stash push -u -m "autopilot-verify rollback WIP guard" >/dev/null 2>&1 || true
   after=$(git -C "$repo" stash list 2>/dev/null | wc -l)
-  git -C "$repo" reset --hard "$backup" >/dev/null 2>&1
+  git -C "$repo" reset --hard "$backup" >/dev/null 2>&1 || rc=1
   if [ "$after" -gt "$before" ]; then
     git -C "$repo" stash pop >/dev/null 2>&1 \
       || log_warn "WIP left stashed (pop conflicted) — run 'git stash pop' in $repo."
   fi
+  if [ "$rc" -ne 0 ]; then
+    log_err "Could not reset '$repo' to $backup — main may still contain the verify-merge."
+    return 1
+  fi
+  return 0
 }

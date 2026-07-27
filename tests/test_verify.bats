@@ -4,6 +4,7 @@ load helpers
 
 setup() {
   source "$LIB_DIR/ui.sh"
+  source "$LIB_DIR/config.sh"
   source "$LIB_DIR/verify.sh"
   TMP="$(mktemp -d)"
 }
@@ -73,4 +74,27 @@ teardown() {
   git -C "$r" merge -q --no-ff feat -m m
   verify_reset_local_main "$r" "$backup"       # clean tree: nothing to stash, must not pop
   [ "$(git -C "$r" stash list | wc -l | tr -d ' ')" = "1" ]
+}
+
+@test "verify_reset_local_main refuses reset --hard when merge --abort fails" {
+  r=$(make_src_repo)
+  git -C "$r" checkout -q feat
+  printf 'keep\nfeat side\n' > "$r/other.txt"  # feat also changes other.txt
+  git -C "$r" commit -q -am "feat other"
+  git -C "$r" checkout -q main
+  printf 'base\nmain change\n' > "$r/file.txt" # conflicting main-side change
+  git -C "$r" commit -q -am "main side"
+  backup=$(git -C "$r" rev-parse main)
+  git -C "$r" merge --no-ff feat -m m >/dev/null 2>&1 || true   # conflicts on file.txt; other.txt auto-resolved
+  printf 'keep\nfeat side\npost-merge wip\n' > "$r/other.txt"   # WIP on an auto-resolved file: abort will fail
+  run verify_reset_local_main "$r" "$backup"
+  [ "$status" -ne 0 ]                          # must report failure, not pretend success
+  grep -q "post-merge wip" "$r/other.txt"      # tracked edit survives (no reset --hard)
+}
+
+@test "verify_reset_local_main returns non-zero when the final reset fails" {
+  r=$(make_src_repo)
+  git -C "$r" merge -q --no-ff feat -m m
+  run verify_reset_local_main "$r" deadbeef    # bogus backup SHA: every reset fails
+  [ "$status" -ne 0 ]
 }
