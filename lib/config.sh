@@ -31,13 +31,14 @@ config_load() {
   # Command to launch the app for visual verification. Empty → the agent uses the
   # project's run skill / dev script.
   : "${AUTOPILOT_APP_CMD:=}"
-  # --verify pipeline: after review, compose+harden a test plan, then drive
-  # agent-browser / API calls through it against the dev env, then PR.
+  # --verify pipeline: after review, compose+harden a test plan, merge into
+  # LOCAL main (guarded, WIP-safe, instance-locked), then drive agent-browser /
+  # API calls through the plan against the dev env, then PR.
   #   off   — disabled (default without the flag)
-  #   light — no git ops in the source repo: test whatever the env serves
-  #           (bare --verify; legacy value "on" behaves as light)
-  #   full  — additionally merge into LOCAL main (guarded, WIP-safe) and run
-  #           AUTOPILOT_VERIFY_CMD there first (--verify=full)
+  #   light — skip AUTOPILOT_VERIFY_CMD on the merged main; go straight to the
+  #           env/browser run (bare --verify; legacy value "on" behaves as light)
+  #   full  — run AUTOPILOT_VERIFY_CMD on the merged main first, rolling the
+  #           merge back if it fails (--verify=full)
   : "${AUTOPILOT_VERIFY:=off}"
   : "${AUTOPILOT_HEALTHCHECK:=}"          # command that exits 0 when the env is up
   : "${AUTOPILOT_APP_URL:=}"              # base URL agent-browser drives

@@ -1,5 +1,12 @@
 # Light verify — design
 
+> **Errata (user correction, same day):** light KEEPS the guarded merge into
+> local main — the env must serve the change for browser testing to mean
+> anything. What light skips is only the `AUTOPILOT_VERIFY_CMD` gate on the
+> merged main (full's integration proof). The lock, broadcast, and rollback
+> machinery therefore run in both flavors; the "no git ops / test whatever the
+> env serves" sections below describe the superseded first iteration.
+
 `--verify` becomes a light, no-git-ops mode by default; the merge pipeline from
 `2026-07-27-verify-dirty-merge-lock-design.md` moves behind `--verify=full`.
 
