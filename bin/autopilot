@@ -133,6 +133,16 @@ fi
 CWD="$(pwd)"
 SOURCE_REPO="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || true)"
 [[ -n "$SOURCE_REPO" ]] || { log_err "Run from inside a git repo (cwd: $CWD)"; exit 1; }
+# Invoked from a linked worktree (e.g. resuming while cd'd into ~/wt/…)?
+# SOURCE_REPO must be the PRIMARY checkout: worktrees are created from it, the
+# verify-merge checks out main in it (main is typically held there and can't be
+# checked out in a second worktree), and .autopilot-state/ lives there.
+# `git worktree list` always prints the primary checkout first.
+_primary="$(git -C "$CWD" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+if [[ -n "$_primary" && "$_primary" != "$SOURCE_REPO" ]]; then
+  log_info "Invoked from linked worktree $SOURCE_REPO — using primary checkout $_primary as the source repo."
+  SOURCE_REPO="$_primary"
+fi
 
 config_load
 
