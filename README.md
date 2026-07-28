@@ -202,6 +202,8 @@ Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-b
 
 **Multiple instances:** several autopilots can target the same local `main` (light or full). Only the **merge itself** is serialized, on a lock at `.git/autopilot-verify.lock` — waiters stand by and start the moment it frees (dead holders reclaimed automatically); each merge stacks on the main the previous instance left. Browser runs are **not** serialized: another instance merging mid-run bumps the restart epoch, and the browser agent re-checks steps that failed under it (wait for `ready`, retry once) instead of reporting false failures. `AUTOPILOT_LOCK_POLL` (default 5s) tunes waiter polling.
 
+**Local-main hygiene:** new worktrees always branch from **`origin/<main>`** (fetched fresh), never local main — so verify-merges can't leak into new work. They do accumulate on local main, though; once their PRs land upstream, refresh when no verify is in flight: `git fetch origin && git reset --keep origin/main` (`--keep` preserves WIP).
+
 Service restarts (yours or another instance's) are broadcast via `<repo>/.autopilot-state/restart.json` — see [docs/restart-protocol.md](docs/restart-protocol.md) for the contract. Dev-setup etiquette: announce before you restart, and if the epoch grew since you last looked, retry your latest failed steps before diagnosing — the browser-verify agent does this automatically.
 
 ## Resuming after interruption
