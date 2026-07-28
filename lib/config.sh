@@ -58,8 +58,15 @@ config_load() {
 
   # Load .autopilotrc from the repo root (so running from a subdirectory still
   # picks it up), falling back to the current directory when not in a git repo.
-  local rc=".autopilotrc" top
+  # Linked worktrees don't carry the rc (it's untracked, lives in the primary
+  # checkout only) — when the toplevel has none, fall back to the primary
+  # (`git worktree list` prints it first).
+  local rc=".autopilotrc" top primary
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || true
+  if [[ -n "$top" && ! -f "$top/.autopilotrc" ]]; then
+    primary="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || primary=""
+    [[ -n "$primary" && -f "$primary/.autopilotrc" ]] && top="$primary"
+  fi
   [[ -n "$top" && -f "$top/.autopilotrc" ]] && rc="$top/.autopilotrc"
   if [[ -f "$rc" ]]; then
     # shellcheck disable=SC1090,SC1091

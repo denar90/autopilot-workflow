@@ -248,3 +248,14 @@ _git_init_on() {
   ( export AUTOPILOT_REVIEW_MODE=inline; config_load; [ "$AUTOPILOT_REVIEW_MODE" = "inline" ] )
   ( export AUTOPILOT_REVIEW_MODE=phased; config_load; [ "$AUTOPILOT_REVIEW_MODE" = "phased" ] )
 }
+
+@test "config_load falls back to the primary checkout's .autopilotrc from a linked worktree" {
+  git init -q
+  git config user.email t@t.t; git config user.name t
+  git commit -q --allow-empty -m init
+  echo 'AUTOPILOT_VERIFY_CMD="from-primary-rc"' > .autopilotrc   # untracked
+  git worktree add "$TMP/wt-feat" -b feat HEAD >/dev/null 2>&1
+  cd "$TMP/wt-feat"
+  config_load
+  [ "${AUTOPILOT_VERIFY_CMD}" = "from-primary-rc" ]
+}
