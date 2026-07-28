@@ -20,6 +20,11 @@ Verify cwd is `{{WT}}`. If not, exit with error.
      or you're unsure. **When in doubt, choose phased.**
    The `reason` is mandatory — one honest sentence; it is logged and audited.
 
+Commit discipline: commit only source/test/config files the plan calls for.
+Do NOT create or commit documentation (README, docs/, changelogs, summary .md
+files) unless the ticket or plan explicitly asks for it, and never commit
+anything under `.autopilot/` (it is git-excluded — do not force-add it).
+
 Resume rules: if you see `[DONE]` markers from a prior run, skip those tasks but still read their files.
 
 Exit non-zero if the final verify fails.

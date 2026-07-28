@@ -12,4 +12,7 @@ Full tool access scoped to {{WT}}.
 3. For `minor` items: fix only if trivial (<5 LoC). Otherwise mark `status` to `"wontfix"` with a `resolution_note` explaining why.
 4. After all fixes: run `{{VERIFY_CMD}}`. Must pass. If it fails, debug and fix before exiting.
 
+Commit discipline: fix commits contain code/tests only — no new documentation
+files, and nothing under `.autopilot/` (git-excluded; do not force-add).
+
 Exit non-zero if verify fails.

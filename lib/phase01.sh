@@ -31,6 +31,14 @@ phase01_worktree() {
   fi
 
   mkdir -p "$WT/.autopilot/prompts" "$WT/.autopilot/logs"
+  # Keep pipeline artifacts out of commits even if an agent runs `git add -A`:
+  # exclude .autopilot/ via the repo's info/exclude (shared across worktrees,
+  # never committed, no .gitignore churn in the PR).
+  local _ex
+  _ex=$(cd "$WT" && git rev-parse --git-path info/exclude)
+  case "$_ex" in /*) ;; *) _ex="$WT/$_ex" ;; esac
+  mkdir -p "$(dirname "$_ex")"
+  grep -qxF '.autopilot/' "$_ex" 2>/dev/null || printf '.autopilot/\n' >> "$_ex"
   [[ -f "$WT/.autopilot/state.json" ]] \
     || cp "$AUTOPILOT_ROOT/templates/state.json" "$WT/.autopilot/state.json"
   [[ -f "$WT/.autopilot/feedback.json" ]] \

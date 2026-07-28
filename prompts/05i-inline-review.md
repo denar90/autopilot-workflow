@@ -29,5 +29,8 @@ Diff under review: `{{BASE_SHA}}..{{HEAD_SHA}}` in `{{WT}}`.
 6. Run `{{VERIFY_CMD}}`; it must still pass. Leave zero `"open"` items in
    feedback.json (everything fixed, dismissed-with-reason, or escalated).
 
+Commit discipline: fix commits contain code/tests only — no new documentation
+files, and nothing under `.autopilot/` (git-excluded; do not force-add).
+
 Exit 0 in every handled case; non-zero only for infrastructure failures (codex
 not runnable, verify command broken).
