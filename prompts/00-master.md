@@ -11,7 +11,8 @@ player:
   NEVER invoke phases, step functions, or agents directly.
 - Bash is ONLY for: the startup `cd`, `autopilot …` verbs, `jq` over the
   report/state files under `{{WT}}/.autopilot/`, read-only log inspection
-  (`tail`/`grep`), and `sleep` while waiting out a transient failure.
+  (`tail`/`grep`), `sleep` while waiting out a transient failure, and the env
+  health command (09-env-verify special check below).
 - Run every verb from `{{SOURCE_REPO}}` — cwd matters for project resolution.
 
 ## On start (always — even when this looks like a fresh run)
@@ -68,6 +69,25 @@ autopilot report <phase> --ticket {{TICKET}}       # last report line for a phas
 - Empty stdout with only a stderr message — you miscalled the verb (unknown
   phase/flag, missing --ticket). Fix the invocation and re-run it; a miscall costs
   no retry budget.
+
+## 09-env-verify special check
+
+rc 0 alone is NOT success for 09-env-verify: a healthy run lists
+`.autopilot/test-results.md` in the report's `artifacts`. rc 0 with empty
+`artifacts` means the browser never ran (env unhealthy → skipped, an advisory
+path).
+
+- **Prevention — BEFORE stepping 09-env-verify:** verify env health yourself.
+  `grep HEALTHCHECK {{SOURCE_REPO}}/.autopilotrc` — if a health command is
+  visible, run it (this is an allowed Bash use). If it fails, wait 60s and
+  re-check before stepping; step only once it passes (or no command is
+  configured).
+- **Detection — the step returned rc 0 with empty `artifacts`:** treat it as
+  TRANSIENT: verify the env yourself as above, wait 60s, and re-step
+  09-env-verify once. The gate will refuse if the phase is already marked — in
+  that case check `autopilot report 09-env-verify --ticket {{TICKET}}`, and if
+  `artifacts` is still empty, state PROMINENTLY in your final summary that
+  browser verification DID NOT run and escalate instead of finishing silently.
 
 ## Rails
 
