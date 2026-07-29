@@ -47,7 +47,7 @@ source "$AUTOPILOT_ROOT/lib/verbs.sh"
 
 usage() {
   cat <<EOF
-Usage: autopilot [--interactive | --full] [--verify | --verify=full] <linear-url-or-id | plan-file.md>
+Usage: autopilot [--interactive | --full] [--verify | --verify=full] [--managed] <linear-url-or-id | plan-file.md>
 
 Runs the ralph-loop from worktree creation through merge. Resumable: re-run to
 continue from the last completed phase.
@@ -78,6 +78,13 @@ Modes:
                             health-check + browser run; a failing gate rolls the
                             merge back. In full RUN mode both flavors assume the
                             env is already running (no reload prompt).
+  --managed                 Managed mode: create the worktree, then hand the run
+                            to ONE headless master session that drives every
+                            phase through the verbs below (status → step →
+                            report). Composes with --full/--verify — the
+                            master's steps inherit them. Exit code = the
+                            master's; a blocked master exits nonzero with the
+                            decision trail in <worktree>/.autopilot/reports.jsonl.
 
 Env vars (see .autopilotrc.example):
   AUTOPILOT_MODE            interactive | full (overridden by CLI flag)
@@ -85,6 +92,7 @@ Env vars (see .autopilotrc.example):
   AUTOPILOT_WORKTREE_BASE   Default: \$HOME/wt
   AUTOPILOT_AGENT_CMD       Default: claude -p ...
   AUTOPILOT_MODEL           Default: claude-opus-4-8
+  AUTOPILOT_MASTER_MODEL    --managed master's model (default: AUTOPILOT_MODEL_REVIEW)
   AUTOPILOT_VERIFY_CMD      Default: make check test
   AUTOPILOT_SETUP_CMD       Default: (none)
   AUTOPILOT_SYMLINKS        Newline-separated paths to symlink from source repo
@@ -111,10 +119,12 @@ esac
 
 MODE_OVERRIDE=""
 VERIFY_FLAG=""
+MANAGED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full)        MODE_OVERRIDE="full"; shift ;;
     --interactive) MODE_OVERRIDE="interactive"; shift ;;
+    --managed)     MANAGED=1; shift ;;
     --verify)       VERIFY_FLAG="light"; shift ;;
     --verify=light) VERIFY_FLAG="light"; shift ;;
     --verify=full)  VERIFY_FLAG="full"; shift ;;
@@ -191,34 +201,57 @@ trap 'verify_lock_release_if_held; log_err "Interrupted — stopping. State not 
 DATE=$(date -u +%F)
 export DATE
 
-# The pipeline: a flat sequence of step_* calls (lib/steps.sh). Each step
-# carries its own `need <marker>` gate and `mark_phase <marker>`, so resuming
-# re-runs only the first unfinished phase.
-if [[ "$PLAN_MODE" -eq 1 ]]; then
-  step_plan_setup
+if [[ "$MANAGED" -eq 1 ]]; then
+  # Managed mode: worktree first — the verbs need a run dir to resolve and the
+  # master's own log/prompt live under $WT/.autopilot — then ONE headless master
+  # session (prompts/00-master.md) drives the rest via `autopilot step|status|
+  # report|next`. The EXIT/INT traps above stay in force: metrics_emit records
+  # the managed run, and the verify-lock/broadcast backstops cover a master
+  # killed mid-08. SOURCE_REPO is exported for the prompt render (envsubst).
+  export SOURCE_REPO
+  if [[ "$PLAN_MODE" -eq 1 ]]; then
+    step_plan_setup
+  else
+    step_worktree
+  fi
+  log_info "Managed mode: launching the master session (log: $WT/.autopilot/logs/00-master.log)"
+  # No automatic retry: a nonzero master is blocked/escalated — surface it.
+  run_phase 00-master master || {
+    MASTER_RC=$?
+    log_err "Master exited ${MASTER_RC} — run blocked or escalated. Decision trail: $WT/.autopilot/reports.jsonl; master log: $WT/.autopilot/logs/00-master.log. Resume with the same command, or drive the classic loop: autopilot $INPUT"
+    exit "$MASTER_RC"
+  }
 else
-  step_worktree
-  step_research
-  step_plan
-  step_plan_approved
+  # The classic pipeline: a flat sequence of step_* calls (lib/steps.sh). Each
+  # step carries its own `need <marker>` gate and `mark_phase <marker>`, so
+  # resuming re-runs only the first unfinished phase.
+  if [[ "$PLAN_MODE" -eq 1 ]]; then
+    step_plan_setup
+  else
+    step_worktree
+    step_research
+    step_plan
+    step_plan_approved
+  fi
+
+  step_implement
+  step_commit_review
+  step_review_cycles
+  step_visual_verify
+  step_review_approved
+
+  # --verify pipeline (opt-in; interactive or full): compose+harden a test plan,
+  # merge into LOCAL main (guarded), health-check the attached dev env, drive
+  # agent-browser through the plan — then fall through to the PR step. See
+  # docs/plans/2026-07-27-*.
+  if verify_enabled; then
+    step_test_plan
+    step_local_merge
+    step_env_verify
+  fi
+
+  step_merged
 fi
-
-step_implement
-step_commit_review
-step_review_cycles
-step_visual_verify
-step_review_approved
-
-# --verify pipeline (opt-in; interactive or full): compose+harden a test plan, merge
-# into LOCAL main (guarded), health-check the attached dev env, drive agent-browser
-# through the plan — then fall through to the PR step. See docs/plans/2026-07-27-*.
-if verify_enabled; then
-  step_test_plan
-  step_local_merge
-  step_env_verify
-fi
-
-step_merged
 
 TOTAL_COST=$(state_total_cost)
 FINAL_BRANCH=$(jq -r '.branch // "?"' "$WT/.autopilot/state.json" 2>/dev/null || echo "?")

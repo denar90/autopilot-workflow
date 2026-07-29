@@ -8,6 +8,7 @@ agent_cmd_for() {
   case "$1" in
     cross)  printf '%s' "$AUTOPILOT_CODEX_CMD" ;;
     review) printf '%s' "$AUTOPILOT_AGENT_CMD_REVIEW" ;; # cheaper model for the 05x loop
+    master) printf '%s' "$AUTOPILOT_AGENT_CMD_MASTER" ;; # --managed conductor session (00-master)
     *)      printf '%s' "$AUTOPILOT_AGENT_CMD" ;;
   esac
 }

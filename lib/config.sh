@@ -77,6 +77,12 @@ config_load() {
   # AUTOPILOT_MODEL / AUTOPILOT_MODEL_REVIEW in a repo's .autopilotrc takes effect.
   : "${AUTOPILOT_AGENT_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL}"
   : "${AUTOPILOT_AGENT_CMD_REVIEW:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}"
+  # --managed master session: a conductor (status → step → classify), not a code
+  # writer — so it tracks the cheaper review tier unless pinned. Both derivations
+  # sit AFTER the rc source so a repo overriding AUTOPILOT_MODEL_REVIEW (or
+  # AUTOPILOT_MASTER_MODEL itself) actually changes the master's model.
+  : "${AUTOPILOT_MASTER_MODEL:=$AUTOPILOT_MODEL_REVIEW}"
+  : "${AUTOPILOT_AGENT_CMD_MASTER:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MASTER_MODEL}"
 
   # Clamp review cycles to a sane 1..3 (the phase ladder has three cycle slots).
   case "$AUTOPILOT_REVIEW_CYCLES" in
@@ -91,6 +97,7 @@ config_load() {
 
   export AUTOPILOT_WORKTREE_BASE AUTOPILOT_MODEL AUTOPILOT_AGENT_CMD \
          AUTOPILOT_MODEL_REVIEW AUTOPILOT_AGENT_CMD_REVIEW \
+         AUTOPILOT_MASTER_MODEL AUTOPILOT_AGENT_CMD_MASTER \
          AUTOPILOT_CODEX_CMD \
          AUTOPILOT_SETUP_CMD AUTOPILOT_VERIFY_CMD AUTOPILOT_SYMLINKS \
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
