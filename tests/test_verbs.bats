@@ -79,11 +79,18 @@ seed_state() {
 
 # --- step gating -----------------------------------------------------------------
 
-@test "verb_step: already-done phase is rc 3 with the exact error JSON" {
+@test "verb_step: already-done phase is rc 3 with the exact error JSON (incl. next hint)" {
   seed_state implement_done
   run --separate-stderr verb_step 04-implement
   [ "$status" -eq 3 ]
-  [ "$output" = '{"error":"phase already done","phase":"04-implement"}' ]
+  [ "$output" = '{"error":"phase already done","phase":"04-implement","next":"04b-commit-review"}' ]
+}
+
+@test "verb_step: already-done on a complete run carries next: null" {
+  seed_state merged
+  run --separate-stderr verb_step 06-merged
+  [ "$status" -eq 3 ]
+  [ "$output" = '{"error":"phase already done","phase":"06-merged","next":null}' ]
 }
 
 @test "verb_step: missing prerequisite is rc 3 naming the previous phase" {
@@ -98,7 +105,7 @@ seed_state() {
   export AUTOPILOT_VERIFY=off
   run --separate-stderr verb_step 07a-test-plan
   [ "$status" -eq 3 ]
-  [ "$output" = '{"error":"verify disabled","phase":"07a-test-plan"}' ]
+  [ "$output" = '{"error":"verify disabled","phase":"07a-test-plan","verify":"off"}' ]
 }
 
 # --- step execution --------------------------------------------------------------
@@ -131,6 +138,21 @@ seed_state() {
   run verb_step 02-research "focus on the darkmode toggle"
   [ "$status" -eq 0 ]
   [ "$(cat "$TMP/note.txt")" = "focus on the darkmode toggle" ]
+}
+
+@test "verb_step without --note: ambient MASTER_NOTE is unset, prompt stays note-free" {
+  export AUTOPILOT_ROOT="$TMP/root"
+  mkdir -p "$AUTOPILOT_ROOT/prompts"
+  printf 'Do the work for {{TICKET}}.\n' > "$AUTOPILOT_ROOT/prompts/smoke.md"
+  export AUTOPILOT_AGENT_CMD="cat > /dev/null"
+  export TICKET=TRA-9
+  export MASTER_NOTE="stale note from a previous step"
+  seed_state worktree_done
+  step_research() { run_phase smoke; mark_phase research_done; }
+  run --separate-stderr verb_step 02-research
+  [ "$status" -eq 0 ]
+  ! grep -q 'Note from the master' "$WT/.autopilot/prompts/smoke.md"
+  ! grep -q 'stale note' "$WT/.autopilot/prompts/smoke.md"
 }
 
 @test "verb_step 05-review-cycles: report uses the newest 05x subphase log" {
@@ -341,6 +363,22 @@ EOF
   [ "$(wc -l < "$WT/.autopilot/reports.jsonl")" -eq 1 ]
   [ "$(jq -r .rc "$WT/.autopilot/reports.jsonl")" = "0" ]
   [ "$(echo "$output" | jq -r .phase)" = "08-local-merge" ]
+}
+
+@test "verb stdout survives a noisy .autopilotrc (config_load runs on stderr)" {
+  SRC=$(make_src_repo)
+  printf 'echo POLLUTION\n' > "$SRC/.autopilotrc"
+  export AUTOPILOT_WORKTREE_BASE="$TMP/base"
+  mkdir -p "$TMP/base/src/tra-9/.autopilot"
+  printf '{"ticket":"TRA-9","branch":"feature/tra-9","phase":"worktree_done","total_cost_usd":0}\n' \
+    > "$TMP/base/src/tra-9/.autopilot/state.json"
+  run --separate-stderr bash -c "cd '$SRC' || exit 9; $SRCS; verb_main status --ticket tra-9"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *POLLUTION* ]]
+  [ "$(echo "$output" | wc -l | tr -d ' ')" = "1" ]
+  echo "$output" | jq -e . > /dev/null              # stdout is exactly one JSON object
+  [ "$(echo "$output" | jq -r .phase)" = "worktree_done" ]
+  [[ "$stderr" == *POLLUTION* ]]                    # the rc noise went to stderr
 }
 
 # --- bin/autopilot hand-off ----------------------------------------------------------

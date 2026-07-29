@@ -11,7 +11,20 @@
 # phase name (next). Step display output (run_phase tee/filter, log_info/log_ok)
 # is redirected to stderr in the verb path only; the classic loop is untouched.
 # Gate refusals are rc 3 with one JSON error object on stdout; parsing errors
-# are rc 2 with a message on stderr.
+# are rc 2 with a message on stderr. Callers classify a verb outcome by the
+# payload shape — {"error":…} is a gate refusal, {"phase":…} a step report —
+# never by rc alone: a step propagates whatever exit code it died with.
+#
+# Concurrency and ownership notes:
+#   - ONE in-flight step per worktree: retrying a phase while its step still
+#     runs races the worktree and the phase logfile — wait for it or kill it
+#     first. A concurrent 08-local-merge retry stands by on the verify lock
+#     silently (no output until it acquires).
+#   - Metrics stay with the launching process: verbs install no metrics_emit
+#     trap, so a fully verb-driven run writes no runs.jsonl record (the
+#     classic/managed entrypoint's EXIT trap owns that).
+#   - `--note` on 05-review-cycles is broadcast to ALL subphase prompts
+#     (reviewer, adversary, codex, fixer, inline) — not just the fixer.
 #
 # Phase table (_VERB_TABLE) — the single source of truth mapping phase name →
 # step function → done-marker, consumed by verb_step's dispatch+gating and by
@@ -199,11 +212,16 @@ verb_step() {
   read -r func marker vflag <<< "$row"
 
   if [[ "$vflag" == "verify" ]] && ! verify_enabled; then
-    jq -nc --arg p "$phase" '{error: "verify disabled", phase: $p}'
+    # "off" is the effective state whatever AUTOPILOT_VERIFY literally holds.
+    jq -nc --arg p "$phase" '{error: "verify disabled", phase: $p, verify: "off"}'
     return 3
   fi
   if ! need "$marker"; then
-    jq -nc --arg p "$phase" '{error: "phase already done", phase: $p}'
+    # Point the master at what to run instead (null when the run is complete).
+    local nxt
+    nxt=$(verb_next_phase) || nxt=""
+    jq -nc --arg p "$phase" --arg n "$nxt" \
+      '{error: "phase already done", phase: $p, next: (if $n == "" then null else $n end)}'
     return 3
   fi
   prev=$(_verb_prev "$phase")
@@ -222,6 +240,11 @@ verb_step() {
     # Note usage is logged, not reported: the report schema stays untouched
     # (note-tracking is the master prompt's discipline, not the report's).
     log_info "step $phase: --note attached (rendered into the phase prompt)" >&2
+  else
+    # An ambient MASTER_NOTE inherited from the environment must not steer a
+    # step invoked WITHOUT --note — the byte-identical rendering guarantee
+    # holds only when the variable is genuinely unset.
+    unset MASTER_NOTE
   fi
 
   local cost_before start rc=0 dur logf=""
@@ -345,8 +368,10 @@ verb_main() {
 
   # Same context derivation as the classic path (shared function — its
   # log_info goes to stderr here; stdout is reserved for the verb's answer).
+  # config_load too: it sources the repo's .autopilotrc, and a stray echo in
+  # a user rc must not prepend garbage to the verb's JSON.
   source_repo_resolve >&2 || return 1
-  config_load
+  config_load >&2
 
   PROJECT="$(cd "$SOURCE_REPO" && config_project_name)"
   if [[ -n "$ticket" ]]; then
