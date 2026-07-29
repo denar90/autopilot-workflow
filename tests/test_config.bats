@@ -249,6 +249,105 @@ _git_init_on() {
   ( export AUTOPILOT_REVIEW_MODE=phased; config_load; [ "$AUTOPILOT_REVIEW_MODE" = "phased" ] )
 }
 
+# --- AUTOPILOT_AGENT: claude|codex seam ----------------------------------------
+
+@test "config_load normalizes AUTOPILOT_AGENT (default claude, garbage → claude)" {
+  ( unset AUTOPILOT_AGENT; config_load; [ "$AUTOPILOT_AGENT" = "claude" ] )
+  ( export AUTOPILOT_AGENT=banana; config_load; [ "$AUTOPILOT_AGENT" = "claude" ] )
+  ( export AUTOPILOT_AGENT=codex;  config_load; [ "$AUTOPILOT_AGENT" = "codex" ] )
+  ( export AUTOPILOT_AGENT=claude; config_load; [ "$AUTOPILOT_AGENT" = "claude" ] )
+}
+
+@test "AUTOPILOT_AGENT=claude keeps the claude command derivations byte-identical" {
+  export AUTOPILOT_AGENT=claude
+  config_load
+  [ "$AUTOPILOT_AGENT_CMD" = "claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model claude-opus-4-8" ]
+  [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json --full-auto" ]
+}
+
+@test "AUTOPILOT_AGENT=codex derives codex-shaped CMD / CMD_REVIEW / CMD_MASTER" {
+  export AUTOPILOT_AGENT=codex
+  config_load
+  [[ "$AUTOPILOT_AGENT_CMD" == "codex exec --json --sandbox workspace-write"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_REVIEW" == "codex exec --json --sandbox workspace-write"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" == "codex exec --json --sandbox workspace-write"* ]]
+}
+
+@test "AUTOPILOT_AGENT=codex: claude-default model names do not leak into codex commands" {
+  export AUTOPILOT_AGENT=codex
+  config_load
+  [[ "$AUTOPILOT_AGENT_CMD" != *claude-* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_REVIEW" != *claude-* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" != *claude-* ]]
+  # AUTOPILOT_CODEX_MODEL defaults empty → --model omitted, codex uses its own default
+  [[ "$AUTOPILOT_AGENT_CMD" != *"--model"* ]]
+}
+
+@test "AUTOPILOT_AGENT=codex threads AUTOPILOT_CODEX_MODEL into all three commands" {
+  export AUTOPILOT_AGENT=codex AUTOPILOT_CODEX_MODEL=gpt-5.5
+  config_load
+  [[ "$AUTOPILOT_AGENT_CMD" == *"--model gpt-5.5"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_REVIEW" == *"--model gpt-5.5"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" == *"--model gpt-5.5"* ]]
+}
+
+@test "AUTOPILOT_AGENT=codex: a non-claude AUTOPILOT_MODEL passes through as --model" {
+  export AUTOPILOT_AGENT=codex AUTOPILOT_MODEL=gpt-6-codex
+  config_load
+  [[ "$AUTOPILOT_AGENT_CMD" == *"--model gpt-6-codex"* ]]
+}
+
+@test "AUTOPILOT_AGENT=codex: user override of AUTOPILOT_AGENT_CMD wins" {
+  export AUTOPILOT_AGENT=codex
+  export AUTOPILOT_AGENT_CMD="my-custom-agent --flag"
+  config_load
+  [ "$AUTOPILOT_AGENT_CMD" = "my-custom-agent --flag" ]
+}
+
+@test "AUTOPILOT_AGENT=codex set in .autopilotrc takes effect" {
+  echo 'AUTOPILOT_AGENT=codex' > .autopilotrc
+  config_load
+  [ "$AUTOPILOT_AGENT" = "codex" ]
+  [[ "$AUTOPILOT_AGENT_CMD" == "codex exec"* ]]
+}
+
+@test "AUTOPILOT_AGENT=codex inverts the cross seam to claude when claude is on PATH" {
+  mkdir -p "$TMP/stub"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/stub/claude"
+  chmod +x "$TMP/stub/claude"
+  export AUTOPILOT_AGENT=codex
+  PATH="$TMP/stub:$PATH" config_load
+  [[ "$AUTOPILOT_CODEX_CMD" == "claude -p --output-format=stream-json"* ]]
+  # default review model is a claude-* name → threaded into the cross command
+  [[ "$AUTOPILOT_CODEX_CMD" == *"--model claude-opus-4-8"* ]]
+}
+
+@test "AUTOPILOT_AGENT=codex: non-claude review model does not leak into the claude cross command" {
+  mkdir -p "$TMP/stub"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/stub/claude"
+  chmod +x "$TMP/stub/claude"
+  export AUTOPILOT_AGENT=codex AUTOPILOT_MODEL_REVIEW=gpt-5.5-mini
+  PATH="$TMP/stub:$PATH" config_load
+  [[ "$AUTOPILOT_CODEX_CMD" == "claude -p"* ]]
+  [[ "$AUTOPILOT_CODEX_CMD" != *gpt-5.5-mini* ]]
+}
+
+@test "AUTOPILOT_AGENT=codex: cross seam defaults empty (disabled) when claude is absent" {
+  # /usr/bin:/bin carries git/sed/jq deps but no claude binary.
+  run bash -c "PATH=/usr/bin:/bin; cd '$TMP'; source '$LIB_DIR/config.sh'
+    export AUTOPILOT_AGENT=codex; config_load
+    printf '%s' \"\$AUTOPILOT_CODEX_CMD\""
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "AUTOPILOT_AGENT=codex: caller-set AUTOPILOT_CODEX_CMD wins over the inversion" {
+  export AUTOPILOT_AGENT=codex
+  export AUTOPILOT_CODEX_CMD="codex exec --json"
+  config_load
+  [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json" ]
+}
+
 @test "config_load falls back to the primary checkout's .autopilotrc from a linked worktree" {
   git init -q
   git config user.email t@t.t; git config user.name t

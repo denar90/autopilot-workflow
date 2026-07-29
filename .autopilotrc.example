@@ -11,6 +11,28 @@
 # fail in headless/--full mode. Get one at Linear → Settings → Security & access.
 # LINEAR_API_KEY="lin_api_xxxxxxxx"
 
+# Which CLI runs the phases: claude (default) or codex. Anything else falls back
+# to claude. With codex, all three profiles (primary/review/master) become
+# `codex exec --json --sandbox workspace-write` invocations (no network in the
+# sandbox; override AUTOPILOT_AGENT_CMD with -s danger-full-access if needed),
+# the claude-* model defaults below are ignored (see AUTOPILOT_CODEX_MODEL),
+# inline review is pinned to phased, and the cross-review seam inverts to
+# claude (see AUTOPILOT_CODEX_CMD).
+# : "${AUTOPILOT_AGENT:=codex}"
+
+# Model for codex-agent commands. Empty (default) omits --model so codex uses
+# its own configured default (~/.codex/config.toml). Only consulted while the
+# AUTOPILOT_MODEL* vars still hold claude-* names; a non-claude AUTOPILOT_MODEL
+# (e.g. gpt-…) passes through directly instead.
+# : "${AUTOPILOT_CODEX_MODEL:=gpt-5.5}"
+
+# Codex pricing, USD per MILLION tokens (input / output). codex --json reports
+# token counts, not dollars — set these to get per-run cost in state/metrics;
+# leave empty (default) and codex phases contribute $0. input_tokens includes
+# cached input, so treat PRICE_IN as a blended rate.
+# : "${AUTOPILOT_CODEX_PRICE_IN:=1.25}"
+# : "${AUTOPILOT_CODEX_PRICE_OUT:=10}"
+
 # Default model for implement/plan/research. claude-opus-4-8 is the top Opus-tier
 # model ($5/$25 per MTok) — strong agentic coding at a much lower cost than the
 # frontier claude-fable-5 ($10/$50). Set claude-fable-5 (or claude-mythos-5 with
@@ -27,12 +49,15 @@
 : "${AUTOPILOT_MODEL_REVIEW:=claude-opus-4-8}"
 : "${AUTOPILOT_AGENT_CMD_REVIEW:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}"
 
-# Cross-review agent (a second model that reviews after Claude's reviewer/adversary,
-# before the fixer). Runs every review cycle. Stdin = prompt. Leave empty to disable
-# even when codex is installed. Skipped automatically if the binary isn't on PATH.
-# `--json` makes codex emit JSONL events, which autopilot renders via codex_pretty;
-# drop it to fall back to codex's raw plain-text stream.
-: "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
+# Cross-review agent (a second model that reviews after the primary agent's
+# reviewer/adversary, before the fixer). Runs every review cycle. Stdin = prompt.
+# Leave empty to disable even when the binary is installed; skipped automatically
+# if it isn't on PATH. The variable name is historical — it holds whatever the
+# CROSS profile runs: codex under the default claude agent, and under
+# AUTOPILOT_AGENT=codex it inverts to a claude invocation for independence
+# (empty when claude isn't on PATH). `--json` (codex) / `--output-format=
+# stream-json` (claude) keep the stream renderable by autopilot's filters.
+# : "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
 
 # Files to symlink from the source repo into the worktree on creation.
 # Newline-separated list of paths relative to the source repo root.

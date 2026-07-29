@@ -33,14 +33,41 @@ need() {
   phase_lt "$(state_phase)" "$1"
 }
 
-# state_add_cost <logfile> — extract total_cost_usd from the final result event
-# in <logfile> and add it to state.total_cost_usd. No-op when log lacks a result.
+# _codex_log_cost <logfile> — dollars for a codex `exec --json` log: sums
+# .usage.input_tokens / .output_tokens across turn.completed events (exec runs
+# one turn per invocation, so the sum degenerates to that turn's cumulative
+# usage) and prices them with AUTOPILOT_CODEX_PRICE_IN / _OUT (USD per MILLION
+# tokens; input_tokens includes cached input — use a blended input rate).
+# rc 1 — caller treats as "no cost" — when either price is unset/empty
+# (documented default: codex phases contribute $0), when the log has no
+# turn.completed event, or on garbage prices/log lines. set -e safe.
+_codex_log_cost() {
+  local logf="$1" pin="${AUTOPILOT_CODEX_PRICE_IN:-}" pout="${AUTOPILOT_CODEX_PRICE_OUT:-}" cost
+  [[ -n "$pin" && -n "$pout" ]] || return 1
+  grep -q '"type":"turn.completed"' "$logf" 2>/dev/null || return 1
+  # --argjson rejects non-numeric prices (jq fails → rc 1 via the guard).
+  cost=$(grep '"type":"turn.completed"' "$logf" 2>/dev/null \
+          | jq -s -r --argjson pin "$pin" --argjson pout "$pout" '
+              (map(.usage.input_tokens  // 0) | add // 0) as $i
+              | (map(.usage.output_tokens // 0) | add // 0) as $o
+              | ($i * $pin + $o * $pout) / 1000000' 2>/dev/null) || return 1
+  case "$cost" in ''|null) return 1 ;; esac
+  printf '%s\n' "$cost"
+}
+
+# state_add_cost <logfile> — extract the phase's cost and add it to
+# state.total_cost_usd. Claude logs: total_cost_usd from the final result
+# event (unchanged path). Codex logs (no result event, turn.completed
+# present): tokens priced via _codex_log_cost. No-op when neither applies.
 state_add_cost() {
   local logf="$1"
   [[ -f "$logf" ]] || return 0
   local cost
   cost=$(grep '"type":"result"' "$logf" | tail -n1 \
-          | jq -r '.total_cost_usd // empty' 2>/dev/null) || return 0
+          | jq -r '.total_cost_usd // empty' 2>/dev/null) || cost=""
+  if [[ -z "$cost" ]]; then
+    cost=$(_codex_log_cost "$logf") || return 0
+  fi
   [[ -z "$cost" ]] && return 0
   local tmp
   tmp=$(mktemp)

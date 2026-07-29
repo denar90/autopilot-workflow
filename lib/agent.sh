@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Agent invocation wrapper. Requires: $WT, $AUTOPILOT_AGENT_CMD, lib/ui.sh sourced.
 
-# Agent profiles: resolve a command + output filter by profile name. This is the
-# bash-3.2-safe seam the README's reserved AUTOPILOT_AGENT=claude|codex|aider work
-# will grow into (no associative arrays). Today: "primary" (Claude) and "cross" (Codex).
+# Agent profiles: resolve a command + output filter by profile name — the
+# bash-3.2-safe AUTOPILOT_AGENT seam (no associative arrays). primary/review/
+# master follow AUTOPILOT_AGENT (claude|codex, see config.sh); "cross" is the
+# independent second model, which INVERTS: codex under a claude primary,
+# claude under a codex primary (AUTOPILOT_CODEX_CMD holds it either way —
+# the variable name is historical).
 agent_cmd_for() {
   case "$1" in
     cross)  printf '%s' "$AUTOPILOT_CODEX_CMD" ;;
@@ -15,8 +18,21 @@ agent_cmd_for() {
 
 agent_filter_for() {
   case "$1" in
-    cross) printf 'codex_pretty' ;; # Codex --json JSONL → human-readable
-    *)     printf 'agent_pretty' ;; # Claude stream-json → human-readable
+    cross)
+      # The cross command's SHAPE picks the filter, not the profile: under a
+      # codex primary the cross seam is claude (stream-json), and a user can
+      # point AUTOPILOT_CODEX_CMD at either CLI. Cheap detection: first word.
+      case "${AUTOPILOT_CODEX_CMD%% *}" in
+        claude|*/claude) printf 'agent_pretty' ;; # Claude stream-json → human-readable
+        *)               printf 'codex_pretty' ;; # Codex --json JSONL → human-readable
+      esac
+      ;;
+    *)
+      case "${AUTOPILOT_AGENT:-claude}" in
+        codex) printf 'codex_pretty' ;;
+        *)     printf 'agent_pretty' ;;
+      esac
+      ;;
   esac
 }
 

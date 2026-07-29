@@ -82,9 +82,18 @@ run_review_cycle() {
 # review_mode_choice — resolve the review path for this run: honors
 # AUTOPILOT_REVIEW_MODE (inline/phased pin it), else the implement agent's
 # state.json .review.mode; anything missing/unknown resolves to phased.
-# Prints "inline" or "phased".
+# Prints "inline" or "phased". Under AUTOPILOT_AGENT=codex it is always
+# "phased" — inline resumes a claude session via --resume, which codex has no
+# equivalent for in this pipeline — gated explicitly here (cheaper and clearer
+# than falling through to the session-id fallback), overriding even a pinned
+# inline. Stdout is the captured value, so the log line goes to stderr.
 review_mode_choice() {
   local mode="${AUTOPILOT_REVIEW_MODE:-agent}" choice
+  if [[ "${AUTOPILOT_AGENT:-claude}" == "codex" ]]; then
+    log_info "AUTOPILOT_AGENT=codex — inline review unavailable; using phased review." >&2
+    printf 'phased\n'
+    return 0
+  fi
   case "$mode" in
     inline|phased) printf '%s\n' "$mode"; return 0 ;;
   esac

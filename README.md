@@ -120,8 +120,11 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_MODE` | `interactive` | `interactive` or `full` |
 | `AUTOPILOT_DEFAULT_ACTION` | `pr` | In `full` mode: what to do after review (`merge`/`pr`/`preview`/`hold`) |
 | `AUTOPILOT_WORKTREE_BASE` | `$HOME/wt` | Where worktrees live |
-| `AUTOPILOT_AGENT_CMD` | `claude -p --output-format=stream-json --model $AUTOPILOT_MODEL` | Coding-agent CLI. Reads prompt on stdin. |
-| `AUTOPILOT_CODEX_CMD` | `codex exec --json --full-auto` | Cross-review agent run each cycle between adversary and fixer. `--json` is rendered by `codex_pretty`. Skipped if binary absent; empty to disable. |
+| `AUTOPILOT_AGENT` | `claude` | `claude` \| `codex` — which CLI runs the primary/review/master phases (garbage → `claude`). See [Agents](#agents). |
+| `AUTOPILOT_AGENT_CMD` | `claude -p --output-format=stream-json --model $AUTOPILOT_MODEL` | Coding-agent CLI. Reads prompt on stdin. Under `AUTOPILOT_AGENT=codex` the default becomes `codex exec --json --sandbox workspace-write`. |
+| `AUTOPILOT_CODEX_CMD` | `codex exec --json --full-auto` | The **cross-review** command run each cycle between adversary and fixer (name is historical — it's the second-model seam, whatever CLI that is). Under `AUTOPILOT_AGENT=codex` it defaults to a `claude -p --output-format=stream-json …` invocation instead (empty — cross-review disabled — when `claude` isn't on PATH). Skipped if binary absent; empty to disable. |
+| `AUTOPILOT_CODEX_MODEL` | (none) | Model for codex-agent commands. Empty → `--model` omitted; codex uses its own default (`~/.codex/config.toml`). Only used while `AUTOPILOT_MODEL*` still hold `claude-*` names; a non-claude `AUTOPILOT_MODEL` passes through directly. |
+| `AUTOPILOT_CODEX_PRICE_IN` / `_OUT` | (none) | USD per **million** input/output tokens for codex phases (codex reports tokens, not dollars). Both empty (default) → codex phases add $0 to `total_cost_usd`. `input_tokens` includes cached input — use a blended input rate. |
 | `AUTOPILOT_MODEL` | `claude-opus-4-8` | Model for implement/plan/research. Top Opus-tier ($5/$25). Set `claude-fable-5` for the frontier model (2× cost), or `claude-mythos-5` with Project Glasswing access. |
 | `AUTOPILOT_MODEL_REVIEW` | `claude-opus-4-8` | Cheaper model for the review cycle (reviewer/adversary/fixer). Try `claude-sonnet-4-6` to cut further. |
 | `AUTOPILOT_MASTER_MODEL` | `$AUTOPILOT_MODEL_REVIEW` | Model for the `--managed` master session — a conductor, not a code writer, so it tracks the review tier unless pinned. To change the master's *command*, override `AUTOPILOT_AGENT_CMD_MASTER` — but that replaces the whole command **including** the `env BASH_DEFAULT_TIMEOUT_MS=… BASH_MAX_TIMEOUT_MS=…` prefix and `--max-turns 100`; carry them along or hour-long steps get auto-backgrounded mid-run. |
@@ -145,6 +148,35 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_SYMLINKS` | (none) | Newline list of paths to symlink from source repo (`.env`, `.mcp.json`) |
 | `LINEAR_API_KEY` | (none) | Linear personal key (`lin_api_…`). Enables the headless REST fetch path (recommended for `--full`/CI); without it the fetch needs an authenticated Linear MCP. Keep it out of committed files. |
 | `AUTOPILOT_QUEUE_DIR` | (none) | If set, phase 06 writes a `<ticket>.ready.json` completion event here for the autopilot-pipeline daemon to consume. |
+
+## Agents
+
+`AUTOPILOT_AGENT=codex` runs the whole pipeline on the Codex CLI: the primary, review, and master profiles all become `codex exec --json --sandbox workspace-write` invocations — prompt on stdin, JSONL events rendered by `codex_pretty`. The sandbox has no network access; override `AUTOPILOT_AGENT_CMD` with `-s danger-full-access` if a phase needs it. The `claude-*` model defaults never leak into codex commands — set `AUTOPILOT_CODEX_MODEL`, or leave it empty to use codex's own configured default.
+
+**Cross-review inverts.** The independent second-model pass must not share the primary model, so under codex the cross seam (`AUTOPILOT_CODEX_CMD` — historical name) defaults to a `claude -p --output-format=stream-json …` invocation when `claude` is on PATH, and to empty (cross-review skipped with a warning) when it isn't.
+
+Capability matrix — what changes under `AUTOPILOT_AGENT=codex`:
+
+| Capability | claude (default) | codex |
+| --- | --- | --- |
+| All phases (research→merge) | yes | yes |
+| `02` research subagent fan-out | `codebase-*` subagents | no fan-out — single-context research |
+| Visual verify / `--verify` browser skills | agent-side skills/MCPs | degraded: codex lacks the Claude-Code skills; phases are advisory and skip |
+| Inline review (`05i`) | yes (session resume) | off — always phased (no claude session to resume) |
+| Cross-review (`05bx`) | codex | claude (inverted; skipped if `claude` absent) |
+| `--managed` master | yes | experimental (Bash timeout guardrails are Claude-specific; warned at launch) |
+| Cost tracking | `total_cost_usd` from the CLI | tokens × `AUTOPILOT_CODEX_PRICE_IN`/`_OUT` (unset → $0 recorded) |
+| Linear fetch | `LINEAR_API_KEY` REST path or Linear MCP | `LINEAR_API_KEY` REST path recommended (codex has no Linear MCP by default) |
+
+Minimal pure-codex `.autopilotrc`:
+
+```bash
+: "${AUTOPILOT_AGENT:=codex}"
+# optional: pin a model (empty = codex's own default) and price it for cost tracking
+# : "${AUTOPILOT_CODEX_MODEL:=gpt-5.5}"
+# : "${AUTOPILOT_CODEX_PRICE_IN:=1.25}"
+# : "${AUTOPILOT_CODEX_PRICE_OUT:=10}"
+```
 
 ## Using with non-Claude agents
 

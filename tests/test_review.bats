@@ -136,6 +136,22 @@ _state() { printf '%s\n' "$1" > "$WT/.autopilot/state.json"; }
   [ "$(review_mode_choice)" = "phased" ]
 }
 
+@test "review_mode_choice: AUTOPILOT_AGENT=codex pins phased even when state/env say inline" {
+  _setup_state_wt
+  _state '{"review":{"mode":"inline","reason":"small change"}}'
+  export AUTOPILOT_AGENT=codex
+  # stdout carries only the value (the gate's log line goes to stderr)
+  [ "$(AUTOPILOT_REVIEW_MODE=agent  review_mode_choice 2>/dev/null)" = "phased" ]
+  [ "$(AUTOPILOT_REVIEW_MODE=inline review_mode_choice 2>/dev/null)" = "phased" ]
+}
+
+@test "review_mode_choice: AUTOPILOT_AGENT=claude leaves the inline path available" {
+  _setup_state_wt
+  _state '{"review":{"mode":"inline","reason":"x"}}'
+  export AUTOPILOT_AGENT=claude AUTOPILOT_REVIEW_MODE=agent
+  [ "$(review_mode_choice)" = "inline" ]
+}
+
 @test "review_escalate_requested reflects state.json .review.escalate" {
   _setup_state_wt
   _state '{"review":{"mode":"inline","escalate":true}}'

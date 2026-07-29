@@ -113,6 +113,69 @@ teardown() {
   [ "$output" = "0.9" ]
 }
 
+# --- state_add_cost: codex logs (tokens → dollars via AUTOPILOT_CODEX_PRICE_*) --
+
+@test "state_add_cost prices a codex turn.completed log via AUTOPILOT_CODEX_PRICE_*" {
+  local logf="$WT/codex.log"
+  printf '%s\n' '{"type":"thread.started","thread_id":"019faf39-abc"}' > "$logf"
+  printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}' >> "$logf"
+  printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":2000000,"cached_input_tokens":100,"output_tokens":1000000,"reasoning_output_tokens":0}}' >> "$logf"
+  AUTOPILOT_CODEX_PRICE_IN=2.5 AUTOPILOT_CODEX_PRICE_OUT=10 state_add_cost "$logf"
+  run state_total_cost
+  # 2M in × $2.5/M + 1M out × $10/M = $15
+  [ "$output" = "15" ]
+}
+
+@test "state_add_cost sums usage across multiple turn.completed events" {
+  local logf="$WT/codex-multi.log"
+  printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000000,"output_tokens":500000}}' > "$logf"
+  printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000000,"output_tokens":500000}}' >> "$logf"
+  AUTOPILOT_CODEX_PRICE_IN=1 AUTOPILOT_CODEX_PRICE_OUT=4 state_add_cost "$logf"
+  run state_total_cost
+  # (2M × $1 + 1M × $4) / M = $6
+  [ "$output" = "6" ]
+}
+
+@test "state_add_cost adds nothing for a codex log when prices are unset (default)" {
+  local logf="$WT/codex-noprices.log"
+  printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":9999999,"output_tokens":9999999}}' > "$logf"
+  ( unset AUTOPILOT_CODEX_PRICE_IN AUTOPILOT_CODEX_PRICE_OUT; state_add_cost "$logf" )
+  run state_total_cost
+  [ "$output" = "0" ]
+}
+
+@test "state_add_cost prefers the claude result event over codex token pricing" {
+  local logf="$WT/mixed.log"
+  printf '%s\n' '{"type":"result","total_cost_usd":0.5}' > "$logf"
+  printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000000,"output_tokens":1000000}}' >> "$logf"
+  AUTOPILOT_CODEX_PRICE_IN=100 AUTOPILOT_CODEX_PRICE_OUT=100 state_add_cost "$logf"
+  run state_total_cost
+  [ "$output" = "0.5" ]
+}
+
+@test "state_add_cost is a no-op on a garbage log even with prices set" {
+  local logf="$WT/garbage.log"
+  printf '%s\n' 'not json at all' '{"type":"item.completed"}' > "$logf"
+  AUTOPILOT_CODEX_PRICE_IN=1 AUTOPILOT_CODEX_PRICE_OUT=1 state_add_cost "$logf"
+  run state_total_cost
+  [ "$output" = "0" ]
+}
+
+@test "state_add_cost is set -e safe on codex logs with garbage prices" {
+  local logf="$WT/codex-badprice.log"
+  printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":10}}' > "$logf"
+  run bash -c "set -euo pipefail
+    source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'
+    source '$LIB_DIR/phases.sh'; source '$LIB_DIR/state.sh'
+    export WT='$WT' AUTOPILOT_CODEX_PRICE_IN=cheap AUTOPILOT_CODEX_PRICE_OUT=1
+    state_add_cost '$logf'
+    echo survived"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *survived* ]]
+  run state_total_cost
+  [ "$output" = "0" ]
+}
+
 @test "state_write_last_wt creates the marker file" {
   export XDG_STATE_HOME="$TMP/xdg-state"
   state_write_last_wt "/some/worktree/path"

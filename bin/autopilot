@@ -93,6 +93,7 @@ Env vars (see .autopilotrc.example):
   AUTOPILOT_MODE            interactive | full (overridden by CLI flag)
   AUTOPILOT_DEFAULT_ACTION  merge | pr | preview | hold (full mode only; default pr)
   AUTOPILOT_WORKTREE_BASE   Default: \$HOME/wt
+  AUTOPILOT_AGENT           claude | codex — CLI that runs the phases (default claude)
   AUTOPILOT_AGENT_CMD       Default: claude -p ...
   AUTOPILOT_MODEL           Default: claude-opus-4-8
   AUTOPILOT_MASTER_MODEL    --managed master's model (default: AUTOPILOT_MODEL_REVIEW)
@@ -219,6 +220,10 @@ if [[ "$MANAGED" -eq 1 ]]; then
   fi
   [[ "$AUTOPILOT_MODE" == "full" ]] \
     || log_warn "--managed in interactive mode: the 03/07 checkpoints must reach a live tty; for headless runs use --full."
+  # Permit but flag: the master command derivation drops the claude-only
+  # BASH_*_TIMEOUT_MS prefix and --max-turns backstop under codex.
+  [[ "${AUTOPILOT_AGENT:-claude}" != "codex" ]] \
+    || log_warn "managed mode on codex is experimental — Bash timeout guardrails are Claude-specific"
   log_info "Managed mode: launching the master session (log: $WT/.autopilot/logs/00-master.log)"
   # No automatic retry: a nonzero master is blocked/escalated — surface it.
   run_phase 00-master master || {

@@ -1,8 +1,36 @@
 #!/usr/bin/env bash
 # Config loader. Precedence: caller env > .autopilotrc > defaults.
 
+# _codex_model_resolve <model> — the model name a codex-agent command should
+# use. The claude-* defaults (wrong CLI) and empty resolve to
+# AUTOPILOT_CODEX_MODEL — itself empty by default, in which case the caller
+# omits --model entirely and codex uses its own configured default (the
+# least-config-surprise path). Anything else (gpt-…, o…) passes through.
+_codex_model_resolve() {
+  case "$1" in
+    ''|claude-*) printf '%s' "${AUTOPILOT_CODEX_MODEL:-}" ;;
+    *)           printf '%s' "$1" ;;
+  esac
+}
+
 config_load() {
   : "${AUTOPILOT_WORKTREE_BASE:=$HOME/wt}"
+  # Agent seam: which CLI runs the primary/review/master profiles.
+  # claude (default) | codex — validated after the .autopilotrc source below
+  # (garbage → claude). Under codex: inline review is pinned to phased (no
+  # resumable claude session to warm-start), the cross-review seam inverts to
+  # claude for independence, and per-phase cost needs AUTOPILOT_CODEX_PRICE_*.
+  : "${AUTOPILOT_AGENT:=claude}"
+  # Model for codex-agent commands when the AUTOPILOT_MODEL* vars still hold
+  # their claude-* defaults. Empty (default) → no --model flag; codex uses its
+  # own configured default (~/.codex/config.toml or the CLI's builtin).
+  : "${AUTOPILOT_CODEX_MODEL:=}"
+  # Codex pricing in USD per MILLION tokens (input / output). codex --json
+  # reports token usage, not dollars; leave empty (default) and codex phases
+  # simply contribute $0 to state total_cost_usd. Note: input_tokens includes
+  # cached input, so treat PRICE_IN as a blended rate.
+  : "${AUTOPILOT_CODEX_PRICE_IN:=}"
+  : "${AUTOPILOT_CODEX_PRICE_OUT:=}"
   : "${AUTOPILOT_MODEL:=claude-opus-4-8}"
   # Review-cycle phases (reviewer/adversary/fixer) run on a cheaper model than the
   # primary implement/plan model — they critique and patch an existing diff, which
@@ -11,7 +39,9 @@ config_load() {
   # NOTE: AUTOPILOT_AGENT_CMD / AUTOPILOT_AGENT_CMD_REVIEW are derived *after* the
   # .autopilotrc source below, so a repo setting AUTOPILOT_MODEL actually changes the
   # model the agent runs.
-  : "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
+  # NOTE: AUTOPILOT_CODEX_CMD (the cross-review command — name is historical,
+  # see below) defaults after the .autopilotrc source, because its default
+  # depends on AUTOPILOT_AGENT.
   : "${AUTOPILOT_SETUP_CMD:=}"
   : "${AUTOPILOT_VERIFY_CMD:=make check test}"
   : "${AUTOPILOT_SYMLINKS:=}"
@@ -79,8 +109,53 @@ config_load() {
     source "$rc"
   fi
 
+  # Validate the agent seam like AUTOPILOT_REVIEW_MODE: garbage → claude.
+  case "$AUTOPILOT_AGENT" in
+    claude|codex) ;;
+    *) AUTOPILOT_AGENT=claude ;;
+  esac
+
+  if [[ "$AUTOPILOT_AGENT" == "codex" ]]; then
+    # Codex profiles. The claude-* model defaults must not leak into codex
+    # commands: _codex_model_resolve maps them to AUTOPILOT_CODEX_MODEL (empty
+    # → --model omitted; codex uses its own default). User overrides of the
+    # AUTOPILOT_AGENT_CMD* vars in env/.autopilotrc still win (`:=`).
+    # --sandbox workspace-write == the deprecated --full-auto (kept only in the
+    # historical cross default below) without the per-phase deprecation noise.
+    # No network in the sandbox: override AUTOPILOT_AGENT_CMD with
+    # `-s danger-full-access` if your phases must reach the network.
+    local _codex_base="codex exec --json --sandbox workspace-write" _cxm
+    _cxm=$(_codex_model_resolve "$AUTOPILOT_MODEL")
+    : "${AUTOPILOT_AGENT_CMD:=${_codex_base}${_cxm:+ --model $_cxm}}"
+    _cxm=$(_codex_model_resolve "$AUTOPILOT_MODEL_REVIEW")
+    : "${AUTOPILOT_AGENT_CMD_REVIEW:=${_codex_base}${_cxm:+ --model $_cxm}}"
+    : "${AUTOPILOT_MASTER_MODEL:=$AUTOPILOT_MODEL_REVIEW}"
+    _cxm=$(_codex_model_resolve "$AUTOPILOT_MASTER_MODEL")
+    # No env BASH_*_TIMEOUT_MS prefix and no --max-turns: both are claude-CLI
+    # knobs (bin/autopilot warns that managed-on-codex is experimental).
+    : "${AUTOPILOT_AGENT_CMD_MASTER:=${_codex_base}${_cxm:+ --model $_cxm}}"
+    # Cross-review inversion: with codex as the primary agent the second-model
+    # seam must be CLAUDE for independence. AUTOPILOT_CODEX_CMD is the CROSS
+    # profile's command — the name is historical (it predates AUTOPILOT_AGENT;
+    # kept to avoid churn). When claude isn't on PATH it defaults to empty →
+    # codex_available() is false and review.sh log_warn-skips the cross pass.
+    # Only a claude-* review model is threaded in; anything else (a codex
+    # model name) must not leak into a claude invocation.
+    if command -v claude >/dev/null 2>&1; then
+      case "$AUTOPILOT_MODEL_REVIEW" in
+        claude-*) : "${AUTOPILOT_CODEX_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}" ;;
+        *)        : "${AUTOPILOT_CODEX_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions}" ;;
+      esac
+    else
+      : "${AUTOPILOT_CODEX_CMD:=}"
+    fi
+  else
+    : "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
+  fi
+
   # Derived from the (possibly .autopilotrc-overridden) models, so setting
   # AUTOPILOT_MODEL / AUTOPILOT_MODEL_REVIEW in a repo's .autopilotrc takes effect.
+  # (Under AUTOPILOT_AGENT=codex these are already set above and `:=` no-ops.)
   : "${AUTOPILOT_AGENT_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL}"
   : "${AUTOPILOT_AGENT_CMD_REVIEW:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}"
   # --managed master session: a conductor (status → step → classify), not a code
@@ -113,7 +188,8 @@ config_load() {
   export AUTOPILOT_WORKTREE_BASE AUTOPILOT_MODEL AUTOPILOT_AGENT_CMD \
          AUTOPILOT_MODEL_REVIEW AUTOPILOT_AGENT_CMD_REVIEW \
          AUTOPILOT_MASTER_MODEL AUTOPILOT_AGENT_CMD_MASTER \
-         AUTOPILOT_CODEX_CMD \
+         AUTOPILOT_AGENT AUTOPILOT_CODEX_CMD AUTOPILOT_CODEX_MODEL \
+         AUTOPILOT_CODEX_PRICE_IN AUTOPILOT_CODEX_PRICE_OUT \
          AUTOPILOT_SETUP_CMD AUTOPILOT_VERIFY_CMD AUTOPILOT_SYMLINKS \
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
          AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
