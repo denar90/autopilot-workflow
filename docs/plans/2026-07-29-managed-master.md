@@ -96,3 +96,10 @@
 ### Task 7: Dogfood gate (manual, cheap ticket)
 
 Run `autopilot --managed --full --verify <small ticket>` end-to-end; verify reports.jsonl completeness, master decisions audit trail, and that killing the master mid-run + resuming classic works. Fix-forward anything found (each fix its own commit).
+
+## Known follow-ups (post-dogfood)
+
+- **Inner phase agents inherit the master's 2h Bash timeout env.** The `env BASH_DEFAULT_TIMEOUT_MS=7200000 BASH_MAX_TIMEOUT_MS=7200000` prefix on `AUTOPILOT_AGENT_CMD_MASTER` is meant to keep the master's blocking `autopilot step` calls alive, but the phase agents a step launches are children of the master process and inherit both vars — so hang detection *inside* phases weakens from the 2-minute default to 2 hours. Signature: a long inner-agent stall (a hung command in a phase agent sits for up to 2h instead of being killed promptly). Clean fix sketch (~4 lines): set a sentinel var alongside the prefix (e.g. `AUTOPILOT_MASTER_ENV=1`) and have `run_phase` unset `BASH_DEFAULT_TIMEOUT_MS`/`BASH_MAX_TIMEOUT_MS` for non-`master` profiles when the sentinel is present.
+- **Managed + interactive tty flow untested.** The launcher warns and `_ask` fails fast without a usable tty, but the full flow — master steps 03/07-checkpoint, the checkpoint converses on `/dev/tty` while the master session blocks — has not been exercised; pending dogfood.
+- **`log_info "Phase 00-master → env"` cosmetic.** `run_phase` logs `${cmd%% *}` as the agent name; the master command starts with the `env` prefix, so the launch line reads `Phase 00-master → env` instead of `→ claude`.
+- **rc 3 is shared** between the launcher's blocked-exit (master ended short of `merged`) and verb gate refusals (`{"error":…}` + rc 3). Different processes today, so no ambiguity — but keep the two meanings from drifting, and disambiguate if they ever meet in one caller.

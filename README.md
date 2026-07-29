@@ -124,6 +124,7 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_CODEX_CMD` | `codex exec --json --full-auto` | Cross-review agent run each cycle between adversary and fixer. `--json` is rendered by `codex_pretty`. Skipped if binary absent; empty to disable. |
 | `AUTOPILOT_MODEL` | `claude-opus-4-8` | Model for implement/plan/research. Top Opus-tier ($5/$25). Set `claude-fable-5` for the frontier model (2× cost), or `claude-mythos-5` with Project Glasswing access. |
 | `AUTOPILOT_MODEL_REVIEW` | `claude-opus-4-8` | Cheaper model for the review cycle (reviewer/adversary/fixer). Try `claude-sonnet-4-6` to cut further. |
+| `AUTOPILOT_MASTER_MODEL` | `$AUTOPILOT_MODEL_REVIEW` | Model for the `--managed` master session — a conductor, not a code writer, so it tracks the review tier unless pinned. To change the master's *command*, override `AUTOPILOT_AGENT_CMD_MASTER` — but that replaces the whole command **including** the `env BASH_DEFAULT_TIMEOUT_MS=… BASH_MAX_TIMEOUT_MS=…` prefix and `--max-turns 100`; carry them along or hour-long steps get auto-backgrounded mid-run. |
 | `AUTOPILOT_REVIEW_CYCLES` | `2` | Max review cycles (clamped 1–3). Default `2` re-reviews the fixer's output (early-exit stops once fixes are clean, so it's usually ~1 extra finder pass). Set `1` for the leanest run, `3` for migration-heavy changes. |
 | `AUTOPILOT_REVIEW_MODE` | `agent` | `agent`: the implement agent picks inline vs phased review per task (writes `.review` to state.json). `inline`: always resume the implement session with codex as the independent finder. `phased`: always the classic reviewer→adversary→codex→fixer phases. Inline needs codex on PATH + a resumable session, else falls back to phased. |
 | `AUTOPILOT_COMMIT_REVIEW` | `off` | `on` reviews each new commit individually (on `AUTOPILOT_MODEL_REVIEW`) after implement, before the review cycle. Catches per-commit issues earlier; N extra calls (capped at 20), so it's opt-in. |
@@ -161,6 +162,8 @@ Whichever agent you choose, it must have a Linear MCP server installed and authe
 
 ```
 worktree → research → plan → [checkpoint] → implement → [per-commit review] → review (×AUTOPILOT_REVIEW_CYCLES, default 2) → visual-verify → [checkpoint] → [--verify: test-plan → local-main merge (+verify-cmd gate in full) → env-verify] → merge|pr|preview|hold
+
+--managed: [worktree] → master(status→step→report)* → merged|exit 3
 ```
 
 With `AUTOPILOT_COMMIT_REVIEW=on`, a **per-commit review** runs first (after implement, before the cycle): each new commit is reviewed individually on the cheaper review model, flagging only issues still present at `HEAD`; findings feed the same fixer. It's opt-in (N extra calls, capped at 20) and advisory.
@@ -205,6 +208,42 @@ Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-b
 **Local-main hygiene:** new worktrees always branch from **`origin/<main>`** (fetched fresh), never local main — so verify-merges can't leak into new work. They do accumulate on local main, though; once their PRs land upstream, refresh when no verify is in flight: `git fetch origin && git reset --keep origin/main` (`--keep` preserves WIP).
 
 Service restarts (yours or another instance's) are broadcast via `<repo>/.autopilot-state/restart.json` — see [docs/restart-protocol.md](docs/restart-protocol.md) for the contract. Dev-setup etiquette: announce before you restart, and if the epoch grew since you last looked, retry your latest failed steps before diagnosing — the browser-verify agent does this automatically.
+
+### Managed mode (`--managed`)
+
+`--managed` creates the worktree, then hands the run to **one headless master agent session** (`prompts/00-master.md`) that drives the same ralph loop through step-level verbs: `status` → `step <next>` → classify the report → repeat. The pipeline itself is unchanged — same phases, prompts, state markers, and locks — what moves into the master is the **judgment**: how to classify a failure (transient / content / structural), whether to spend a retry, what one-sentence `--note` to attach to a re-step, and when to escalate. Composes with `--full` / `--verify` — the master's steps inherit them.
+
+**Degradation guarantee:** kill the master at any time — it can never strand a run. Resume with either driver:
+
+```bash
+autopilot --managed <ticket>   # a new master reconstructs from reports.jsonl + state.json
+autopilot <ticket>             # the classic loop picks up from the same phase marker
+```
+
+**Exit codes:** `0` only when the run reached phase `merged`. `3` when the master session ended short of it (escalated, stalled, out of turns) — the decision trail is `<worktree>/.autopilot/reports.jsonl`, and the master's final message in `<worktree>/.autopilot/logs/00-master.log` is its diagnosis. Any other nonzero is the master session itself failing (the process rc propagates).
+
+**Run it headless with `--full`.** Managed + interactive needs a live tty: the 03/07 checkpoints talk to you on the terminal while the master blocks on the step. The launcher warns about the combination, and a checkpoint without a usable tty fails fast instead of hanging.
+
+**The master may decide** failure classification, retries (at most 2 re-steps per phase, counted across master restarts via `reports.jsonl`), notes, and escalation. **It may not** skip a quality gate (review cycles, checkpoints, verify phases — the verbs' gating refuses out-of-order steps anyway), edit code, or run git mutations — it's a conductor, not a player.
+
+#### Verbs
+
+The master's control surface — equally usable by hand to drive or inspect any run:
+
+| Verb | What it does | Stdout |
+| --- | --- | --- |
+| `autopilot step <phase> [--ticket X] [--note "…"]` | Runs exactly one phase, gated by the same marker logic as the classic loop; `--note` appends one sentence of context to the phase prompt | One report JSON (`phase`, `rc`, `duration_s`, `cost_usd`, `open_findings`, `artifacts`, `error_tail`, `session_id`), also appended to `reports.jsonl`; exit code = the step's rc |
+| `autopilot status [--ticket X]` | Where the run is and what comes next | One compact JSON object (`ticket`, `phase`, `next`, `open_findings`, `total_cost_usd`, `branch`, `worktree`, `verify`, `review_mode_used`, `last_report`) |
+| `autopilot next [--ticket X]` | Next phase to run | The phase name; nothing + rc 1 when the pipeline is complete |
+| `autopilot report <phase> [--ticket X]` | Re-reads a phase's last result | That phase's last `reports.jsonl` line; rc 1 when none |
+
+Contract:
+
+- **Outcomes classify by payload shape, never by rc alone:** `{"error": …}` is a gate refusal (rc 3 — `phase already done`, `prerequisite missing`, or `verify disabled`; no work ran), `{"phase": …}` is a step report whose `.rc` is the step's outcome.
+- **One in-flight step per worktree:** re-stepping a phase while its step is still running races the worktree and the phase log — wait for it or kill it first.
+- **stdout carries only the answer:** the JSON (or phase name) — progress and logs go to stderr, so verbs pipe cleanly into `jq`.
+
+Phase names are the ones `autopilot next` and the usage text print (`01-worktree` … `06-merged`), with `05-review-cycles` as a single **aggregate** phase — one step runs the whole remaining review loop. `--ticket X` resolves the worktree from anywhere; without it, run from inside a worktree.
 
 ## Resuming after interruption
 
