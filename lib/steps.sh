@@ -9,22 +9,49 @@
 #     always resume-safe — it no-ops once its phase is already done.
 #   - Fatal paths keep the original `exit 1` (NOT `return 1`). Called in
 #     sequence position from the classic loop this is byte-identical to the
-#     old inline blocks; the future step verb runs steps in a subshell to
-#     convert exits into reportable return codes.
+#     old inline blocks. A verb layer MAY run a step in a subshell to convert
+#     exits into reportable return codes — EXCEPT the carve-out below.
 #   - Shared variables (REVIEW_PATH, vbase/vhead, VMAIN, vorig, vbackup,
 #     PLAN_PATH, …) stay plain/global on purpose — exactly as they were when
-#     the blocks ran at the top level.
-#   - step_local_merge keeps the lock choreography of the inline sequence:
-#     the acquire gate runs before the merge block and the release right after
-#     it (the release is a safe no-op when the gate never acquired). Functions
-#     run in the caller's top-level shell — not a subshell — so
-#     verify_lock_acquire still sets VERIFY_LOCK_REPO for the traps.
+#     the blocks ran at the top level. Each function's comment carries a
+#     one-line io inventory (reads / sets / exports) of the block itself.
 #
-# Requires every other lib/*.sh sourced first, plus the globals bin/autopilot
-# sets before the pipeline starts (WT, TICKET, SOURCE_REPO, INPUT, PLAN_SRC…).
+# Caller REQUIREMENTS — any entrypoint dispatching these steps must satisfy
+# all of these (the classic loop in bin/autopilot does):
+#   - Traps first: the exit-1 convention is only safe because bin/autopilot
+#     installs the EXIT and INT/TERM traps (verify-lock release via
+#     verify_lock_release_if_held + the restart_ready backstop) BEFORE any
+#     step runs. A new entrypoint dispatching steps MUST install equivalent
+#     traps, or an exit-1 path leaks the verify lock and leaves a stale
+#     "restarting" broadcast.
+#   - step_local_merge MUST NOT be subshelled. A subshell resets the EXIT/INT
+#     traps, and VERIFY_LOCK_REPO set in the child never reaches the parent's
+#     traps — so every exit-1 path inside the merge would leak the verify
+#     lock, and other instances see the (live) verb pid in owner, so
+#     stale-lock reclaim never fires. A verb layer has two sound options:
+#       (a) run step_local_merge in the verb's top-level shell with the same
+#           EXIT/INT release traps installed; or
+#       (b) hoist verify_lock_acquire / restart_announce / verify_lock_release
+#           into the verb layer (top-level shell) around a subshelled merge
+#           body.
+#   - Broadcast pid scoping across processes: restart_announce records $$ and
+#     restart_ready flips ONLY our own announcement (pid == $$). Running
+#     step_local_merge and step_env_verify as separate verb invocations
+#     (different pids) means env_verify can never flip the announcement the
+#     merge process made — and a classic EXIT trap in the merge process would
+#     flip it to ready AT EXIT, before the env reload, collapsing the very
+#     protection window the announce exists for. A per-step verb must either
+#     keep announce→ready inside one process or own the announcement
+#     lifecycle itself in the dispatching shell.
+#
+# Requires every other lib/*.sh sourced first, the globals bin/autopilot sets
+# before the pipeline starts (WT, TICKET, SOURCE_REPO, INPUT, PLAN_SRC…), and
+# the caller-installed traps described above (the exit-1 convention depends
+# on them).
 
 # Plan-file mode: create+seed the worktree, then jump straight to implement.
 # The supplied plan is pre-approved, so there is no plan checkpoint.
+# io: reads PLAN_SRC SOURCE_REPO (plan_setup_worktree exports WT).
 step_plan_setup() {                # marker: plan_approved (plan-file mode)
   if need plan_approved; then
     plan_setup_worktree "$PLAN_SRC" "$SOURCE_REPO"
@@ -32,6 +59,7 @@ step_plan_setup() {                # marker: plan_approved (plan-file mode)
   fi
 }
 
+# io: reads INPUT SOURCE_REPO (phase01_worktree exports WT).
 step_worktree() {                  # marker: worktree_done
   if need worktree_done; then
     phase01_worktree "$INPUT" "$SOURCE_REPO"
@@ -39,6 +67,7 @@ step_worktree() {                  # marker: worktree_done
   fi
 }
 
+# io: none of its own (run_phase only).
 step_research() {                  # marker: research_done
   if need research_done; then
     run_phase 02-research || { log_err "research phase failed — stopping."; exit 1; }
@@ -46,6 +75,7 @@ step_research() {                  # marker: research_done
   fi
 }
 
+# io: none of its own (run_phase only).
 step_plan() {                      # marker: plan_done
   if need plan_done; then
     run_phase 03-plan || { log_err "plan phase failed — stopping."; exit 1; }
@@ -53,6 +83,7 @@ step_plan() {                      # marker: plan_done
   fi
 }
 
+# io: reads WT; sets+exports PLAN_PATH.
 step_plan_approved() {             # marker: plan_approved
   if need plan_approved; then
     PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
@@ -62,6 +93,8 @@ step_plan_approved() {             # marker: plan_approved
   fi
 }
 
+# io: reads WT AUTOPILOT_VERIFY_CMD; sets impl_base impl_commits;
+# sets+exports PLAN_PATH VERIFY_CMD.
 step_implement() {                 # marker: implement_done
   if need implement_done; then
     PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
@@ -85,6 +118,7 @@ step_implement() {                 # marker: implement_done
 # individually on the cheaper review model, before the whole-diff review cycle.
 # Findings accumulate in feedback.json and are fixed by the review cycle's fixer.
 # Advisory (a per-commit error warns and continues); capped to bound cost.
+# io: reads WT AUTOPILOT_COMMIT_REVIEW; sets cr_base cr_n; sets+exports COMMIT_SHA.
 step_commit_review() {             # marker: commit_review_done
   if need commit_review_done; then
     if [[ "${AUTOPILOT_COMMIT_REVIEW:-off}" == "on" ]]; then
@@ -112,6 +146,17 @@ step_commit_review() {             # marker: commit_review_done
 # with codex as the independent finder; any inline hiccup (escalation, resume
 # failure, codex failure) falls back to the phased cycle for the same N.
 # Phased = reviewer + adversary + codex → fixer. Both stop early on convergence.
+#
+# Verb-step granularity contract: one verb-step = the WHOLE remaining cycle
+# loop (a deliberate deviation from a per-cycle `step_review_cycle <n>`).
+# Per-cycle stepping is intentionally not offered because (a) the
+# inline→phased fallback is sticky IN-PROCESS state (REVIEW_PATH) that would
+# silently reset between separate invocations, and (b) the phase pointer is
+# monotonic, so a finished cycle can never be re-stepped anyway — resuming
+# always continues from the first unfinished cycle, which is exactly what
+# this function does.
+# io: reads WT AUTOPILOT_REVIEW_CYCLES (+AUTOPILOT_REVIEW_MODE via
+# review_mode_choice); sets REVIEW_PATH n marker rc _rmtmp.
 step_review_cycles() {             # markers: review_cycle_1..3_done
   REVIEW_PATH=$(review_mode_choice)
   if [[ "$REVIEW_PATH" == "inline" ]] && ! codex_available; then
@@ -149,6 +194,7 @@ step_review_cycles() {             # markers: review_cycle_1..3_done
   # Record which path actually ran (for metrics / auditing the agent's judgment).
   if [[ -f "$WT/.autopilot/state.json" ]]; then
     _rmtmp=$(mktemp)
+    # shellcheck disable=SC2015  # || branch is cleanup (drop tmp), runs only when jq or mv failed — best-effort record
     jq --arg m "$REVIEW_PATH" '.review_mode_used = $m' "$WT/.autopilot/state.json" > "$_rmtmp" \
       && mv "$_rmtmp" "$WT/.autopilot/state.json" || rm -f "$_rmtmp"
   fi
@@ -159,6 +205,8 @@ step_review_cycles() {             # markers: review_cycle_1..3_done
 # become open items the fixer addresses, then we re-verify (bounded). A phase error
 # is advisory — it warns and continues to the checkpoint rather than aborting a
 # successful implement+review.
+# io: reads WT AUTOPILOT_VISUAL AUTOPILOT_APP_CMD; sets v;
+# sets+exports VISUAL_MODE APP_CMD BASE_SHA HEAD_SHA.
 step_visual_verify() {             # marker: visual_verify_done
   if need visual_verify_done; then
     if visual_enabled; then
@@ -180,6 +228,7 @@ step_visual_verify() {             # marker: visual_verify_done
   fi
 }
 
+# io: reads WT; sets branch commits.
 step_review_approved() {           # marker: review_approved
   if need review_approved; then
     branch=$(jq -r .branch "$WT/.autopilot/state.json")
@@ -190,7 +239,9 @@ step_review_approved() {           # marker: review_approved
 }
 
 # vbase/vhead are computed before the gate (exactly as the inline block did:
-# they ran unconditionally whenever verify_enabled) and stay global.
+# they ran unconditionally whenever verify_enabled); they are kept global only
+# for verbatim fidelity — no other step reads them.
+# io: reads WT; sets vbase vhead; sets+exports BASE_SHA HEAD_SHA.
 step_test_plan() {                 # marker: test_plan_done
   vbase=$(git -C "$WT" merge-base "$(base_ref "$WT")" HEAD)
   vhead=$(git -C "$WT" rev-parse HEAD)
@@ -207,6 +258,9 @@ step_test_plan() {                 # marker: test_plan_done
   fi
 }
 
+# MUST NOT be subshelled — see the caller REQUIREMENTS in the file header.
+# io: reads SOURCE_REPO TICKET WT; sets vbranch VMAIN vorig vmrc vbackup
+# (+VERIFY_LOCK_REPO via verify_lock_acquire); exports BRANCH MAIN_BRANCH SOURCE_REPO.
 step_local_merge() {               # marker: local_merge_done
   # Serialize ONLY the merge into local main (git mutations + the restore point
   # must not interleave). The env/browser phase runs unlocked: another instance
@@ -258,6 +312,12 @@ step_local_merge() {               # marker: local_merge_done
   verify_lock_release "$SOURCE_REPO"
 }
 
+# Same-process caveat: restart_ready here only flips an announcement made by
+# THIS pid — see "Broadcast pid scoping" in the file header before running
+# this step in a different process than step_local_merge.
+# io: reads SOURCE_REPO WT AUTOPILOT_MODE AUTOPILOT_APP_URL
+# AUTOPILOT_BROWSER_CMD AUTOPILOT_LOCK_POLL; sets _vreply vpoll; sets+exports
+# APP_URL BROWSER_CMD RESTART_EPOCH RESTART_FILE ENV_BRANCH ENV_HEAD ENV_DIRTY.
 step_env_verify() {                # marker: env_verify_done
   if need env_verify_done; then
     export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
@@ -317,6 +377,7 @@ step_env_verify() {                # marker: env_verify_done
   fi
 }
 
+# io: reads WT; sets+exports PLAN_PATH.
 step_merged() {                    # marker: merged
   if need merged; then
     PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
