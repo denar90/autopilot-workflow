@@ -81,8 +81,15 @@ config_load() {
   # writer — so it tracks the cheaper review tier unless pinned. Both derivations
   # sit AFTER the rc source so a repo overriding AUTOPILOT_MODEL_REVIEW (or
   # AUTOPILOT_MASTER_MODEL itself) actually changes the master's model.
+  # The env prefix scopes 2h Bash-tool timeouts to the master's own process: its
+  # `autopilot step` calls block for a whole phase (implement can run an hour+),
+  # and the default 10-min cap would auto-background a step mid-flight — the
+  # master would then re-step against a still-running phase, exactly the race
+  # the one-in-flight rule forbids. --max-turns 100 is the hard termination
+  # backstop (steps are ~one tool call each; 100 is roomy) — combined with the
+  # launcher's merged-state check, a looping master ends as exit 3, not forever.
   : "${AUTOPILOT_MASTER_MODEL:=$AUTOPILOT_MODEL_REVIEW}"
-  : "${AUTOPILOT_AGENT_CMD_MASTER:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MASTER_MODEL}"
+  : "${AUTOPILOT_AGENT_CMD_MASTER:=env BASH_DEFAULT_TIMEOUT_MS=7200000 BASH_MAX_TIMEOUT_MS=7200000 claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --max-turns 100 --model $AUTOPILOT_MASTER_MODEL}"
 
   # Clamp review cycles to a sane 1..3 (the phase ladder has three cycle slots).
   case "$AUTOPILOT_REVIEW_CYCLES" in

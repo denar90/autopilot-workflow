@@ -82,9 +82,12 @@ Modes:
                             to ONE headless master session that drives every
                             phase through the verbs below (status → step →
                             report). Composes with --full/--verify — the
-                            master's steps inherit them. Exit code = the
-                            master's; a blocked master exits nonzero with the
-                            decision trail in <worktree>/.autopilot/reports.jsonl.
+                            master's steps inherit them. Exit codes: 0 only when
+                            the run reaches phase 'merged'; 3 when the master
+                            session ends anywhere short of it (escalated,
+                            stalled, out of turns); otherwise the master
+                            process's own nonzero rc. The decision trail lives
+                            in <worktree>/.autopilot/reports.jsonl.
 
 Env vars (see .autopilotrc.example):
   AUTOPILOT_MODE            interactive | full (overridden by CLI flag)
@@ -214,6 +217,8 @@ if [[ "$MANAGED" -eq 1 ]]; then
   else
     step_worktree
   fi
+  [[ "$AUTOPILOT_MODE" == "full" ]] \
+    || log_warn "--managed in interactive mode: the 03/07 checkpoints must reach a live tty; for headless runs use --full."
   log_info "Managed mode: launching the master session (log: $WT/.autopilot/logs/00-master.log)"
   # No automatic retry: a nonzero master is blocked/escalated — surface it.
   run_phase 00-master master || {
@@ -221,6 +226,13 @@ if [[ "$MANAGED" -eq 1 ]]; then
     log_err "Master exited ${MASTER_RC} — run blocked or escalated. Decision trail: $WT/.autopilot/reports.jsonl; master log: $WT/.autopilot/logs/00-master.log. Resume with the same command, or drive the classic loop: autopilot $INPUT"
     exit "$MASTER_RC"
   }
+  # The master cannot control its own exit code (claude -p exits 0 whenever the
+  # session completes — including escalations, stalls, and max-turns cutoffs),
+  # so rc 0 is NOT success. The state machine is: only phase 'merged' is.
+  if [[ "$(state_phase)" != "merged" ]]; then
+    log_err "Master ended without reaching merged (phase: $(state_phase)) — escalated or stalled. See $WT/.autopilot/reports.jsonl and $WT/.autopilot/logs/00-master.log (the master's final message is its diagnosis). Resume with the same command, or drive the classic loop: autopilot $INPUT"
+    exit 3
+  fi
 else
   # The classic pipeline: a flat sequence of step_* calls (lib/steps.sh). Each
   # step carries its own `need <marker>` gate and `mark_phase <marker>`, so

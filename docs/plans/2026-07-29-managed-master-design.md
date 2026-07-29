@@ -48,8 +48,12 @@ context into the phase prompt render (used for informed retries).
 merged or escalation. Failure playbook on rc != 0: classify from error_tail
 (+ log grep) — transient (env down, lock wait, API hiccup) → remediate/wait,
 re-step; content → re-step the right phase with `--note`; structural →
-escalate. Escalation uses the checkpoint machinery: interactive → ask on the
-tty; full → write a `blocked` report, exit nonzero, resumable.
+escalate. Escalation is headless and state-based (the model cannot control
+`claude -p`'s exit code): the master writes its diagnosis as its final
+message and ends the session; the launcher treats any master end short of
+phase `merged` as blocked — exit 3 with a pointer to reports.jsonl and the
+master log. Interactive checkpoints inside phases still reach the tty
+through the step's own plumbing (with a fail-fast when no tty is attached).
 
 A resumed master reconstructs context from `reports.jsonl` + `state.json`,
 never from its dead session.

@@ -2,10 +2,21 @@
 # Interactive checkpoints. Reads from /dev/tty so checkpoints work when stdout
 # is piped to tee. Honors $AUTOPILOT_MODE (interactive|full).
 
+# _ask fails fast (rc 1) when no usable tty is attached — a headless
+# interactive run (nohup, CI, a managed master driving checkpoints without a
+# terminal) must surface "no tty" once instead of burning retries on EIO or
+# hanging. The open-probe (not -r/-w, which only checks mode bits) is the real
+# test: opening /dev/tty fails without a controlling terminal.
+# _AUTOPILOT_TTY is a test seam only — there is no way to fake the absence of
+# a controlling tty inside bats portably; production always uses /dev/tty.
 _ask() {
-  local prompt="$1" reply=""
-  printf "%s " "$prompt" > /dev/tty
-  IFS= read -r reply < /dev/tty
+  local prompt="$1" reply="" tty="${_AUTOPILOT_TTY:-/dev/tty}"
+  if ! { : < "$tty" && : > "$tty"; } 2>/dev/null; then
+    log_err "Checkpoint needs a usable tty and none is attached (headless run?) — use --full (auto-approve), or run from a real terminal."
+    return 1
+  fi
+  printf "%s " "$prompt" > "$tty"
+  IFS= read -r reply < "$tty"
   echo "$reply"
 }
 

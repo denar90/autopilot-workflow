@@ -56,6 +56,18 @@ teardown() {
   [[ "$AUTOPILOT_AGENT_CMD_MASTER" == *"--model claude-opus-4-8"* ]]
 }
 
+@test "config_load: CMD_MASTER scopes 2h bash timeouts to the master process and caps turns" {
+  cd "$TMP"
+  source "$LIB_DIR/config.sh"
+  config_load
+  # env-prefix (master process only — not the launcher, not other profiles)
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" == "env BASH_DEFAULT_TIMEOUT_MS=7200000 BASH_MAX_TIMEOUT_MS=7200000 claude "* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" == *"--max-turns 100"* ]]
+  # the other agent commands stay at normal limits
+  [[ "$AUTOPILOT_AGENT_CMD" != *BASH_MAX_TIMEOUT_MS* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_REVIEW" != *BASH_MAX_TIMEOUT_MS* ]]
+}
+
 @test "agent_cmd_for master returns AUTOPILOT_AGENT_CMD_MASTER" {
   source "$LIB_DIR/ui.sh"
   source "$LIB_DIR/agent.sh"
@@ -79,27 +91,33 @@ teardown() {
 
 # --- launch path ---------------------------------------------------------------------
 
-# fake_master <rc> — a stub AUTOPILOT_AGENT_CMD_MASTER: drains stdin (the
-# rendered prompt), records the state phase it observed from its cwd (run_phase
-# cds to $WT — so this proves the worktree existed BEFORE the master started),
-# and exits <rc>. Prints the stub path.
+# fake_master <rc> [merge] — a stub AUTOPILOT_AGENT_CMD_MASTER: drains stdin
+# (the rendered prompt), records the state phase it observed from its cwd
+# (run_phase cds to $WT — so this proves the worktree existed BEFORE the master
+# started), optionally drives the state to merged (a successful master's net
+# effect), and exits <rc>. Prints the stub path.
 fake_master() {
+  local mark=""
+  if [[ "${2:-}" == "merge" ]]; then
+    mark="t=\$(mktemp); jq '.phase=\"merged\"' .autopilot/state.json > \"\$t\" && mv \"\$t\" .autopilot/state.json"
+  fi
   cat > "$TMP/fake-master" <<EOF
 #!/bin/sh
 cat > /dev/null
 jq -r .phase .autopilot/state.json >> "$TMP/master-observed" 2>/dev/null \
   || echo NO-STATE >> "$TMP/master-observed"
+$mark
 exit $1
 EOF
   chmod +x "$TMP/fake-master"
   printf '%s\n' "$TMP/fake-master"
 }
 
-@test "--managed (plan-file): worktree set up first, ONE master session, exit 0" {
+@test "--managed (plan-file): worktree set up first, ONE master session, merged run exits 0" {
   SRC=$(make_src_repo)
   printf '# Plan\n\nDo the thing.\n' > "$TMP/plan-managed.md"
   export AUTOPILOT_WORKTREE_BASE="$TMP/base"
-  export AUTOPILOT_AGENT_CMD_MASTER="$(fake_master 0)"
+  export AUTOPILOT_AGENT_CMD_MASTER="$(fake_master 0 merge)"
   run --separate-stderr bash -c "cd '$SRC' && '$BIN' --managed --full '$TMP/plan-managed.md'"
   [ "$status" -eq 0 ]
   WT="$TMP/base/src/plan-managed"
@@ -112,6 +130,19 @@ EOF
   grep -q 'plan-managed' "$WT/.autopilot/prompts/00-master.md"
 }
 
+@test "--managed: master exits 0 but state short of merged → launcher exits 3 (no false green)" {
+  SRC=$(make_src_repo)
+  printf '# Plan\n' > "$TMP/plan-managed.md"
+  export AUTOPILOT_WORKTREE_BASE="$TMP/base"
+  export AUTOPILOT_AGENT_CMD_MASTER="$(fake_master 0)"   # completes, never merges
+  run --separate-stderr bash -c "cd '$SRC' && '$BIN' --managed --full '$TMP/plan-managed.md'"
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"without reaching merged"* ]]
+  [[ "$stderr" == *reports.jsonl* ]]
+  [[ "$stderr" == *plan_approved* ]]                     # names the stuck phase
+  [ "$(wc -l < "$TMP/master-observed")" -eq 1 ]          # no auto-retry
+}
+
 @test "--managed: nonzero master rc propagates, launcher points at reports.jsonl, no auto-retry" {
   SRC=$(make_src_repo)
   printf '# Plan\n' > "$TMP/plan-managed.md"
@@ -121,6 +152,29 @@ EOF
   [ "$status" -eq 7 ]
   [[ "$stderr" == *reports.jsonl* ]]
   [ "$(wc -l < "$TMP/master-observed")" -eq 1 ]        # exactly one attempt
+}
+
+@test "--managed in interactive mode warns about the checkpoint tty" {
+  SRC=$(make_src_repo)
+  printf '# Plan\n' > "$TMP/plan-managed.md"
+  export AUTOPILOT_WORKTREE_BASE="$TMP/base"
+  export AUTOPILOT_AGENT_CMD_MASTER="$(fake_master 0 merge)"
+  run --separate-stderr bash -c "cd '$SRC' && '$BIN' --managed '$TMP/plan-managed.md'"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"live tty"* ]]
+}
+
+# --- checkpoint tty guard --------------------------------------------------------------
+
+@test "_ask fails fast (rc 1) when no usable tty is attached" {
+  source "$LIB_DIR/ui.sh"
+  source "$LIB_DIR/checkpoint.sh"
+  # _AUTOPILOT_TTY is the test seam: point it at a device that cannot be opened,
+  # exactly like /dev/tty in a headless (no controlling terminal) run.
+  export _AUTOPILOT_TTY="$TMP/no-such-tty"
+  run _ask "Proceed?"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *tty* ]]
 }
 
 # --- flag gating ---------------------------------------------------------------------

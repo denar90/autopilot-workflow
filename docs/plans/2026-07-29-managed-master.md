@@ -82,9 +82,9 @@
 - Test: `tests/test_verbs.bats` (flag parsing only; the prompt is dogfooded)
 
 **Steps:**
-1. `prompts/00-master.md` per the design: loop status→decide→step→read report; rails (never skip gates, never edit code/git directly, conductor not player); failure playbook (transient/content/structural + --note retries); escalation via checkpoint in interactive, blocked-report + exit in full; on start, read `reports.jsonl` tail + status to reconstruct (resume-safe). Include the exact verb cheat-sheet with {{TICKET}}.
+1. `prompts/00-master.md` per the design: loop status→decide→step→read report; rails (never skip gates, never edit code/git directly, conductor not player); failure playbook (transient/content/structural + --note retries); escalation is headless and state-based — diagnosis as the final message, end the session, and the launcher flags any end short of `merged` (the model cannot control the CLI's exit code); on start, read `reports.jsonl` tail + status to reconstruct (resume-safe). Include the exact verb cheat-sheet with {{TICKET}}.
 2. `--managed`: after input parsing + config, instead of the classic sequence, render 00-master and launch ONE session via run_phase-style plumbing (log `.autopilot/logs/00-master.log`, model AUTOPILOT_MASTER_MODEL, cwd = SOURCE_REPO before worktree exists / WT after). The master authenticates nothing new — it just runs `autopilot …` verbs via Bash.
-3. Exit code: master's rc; `blocked` state surfaces as nonzero with a pointer to reports.jsonl.
+3. Exit code: a nonzero master rc propagates; a master that exits 0 without the state reaching `merged` (escalated/stalled/out of turns) is exit 3 — both with a pointer to reports.jsonl.
 4. Commit: `feat(autopilot): --managed — headless master session drives the loop via verbs`
 
 ### Task 6: Docs
