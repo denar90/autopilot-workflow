@@ -100,6 +100,27 @@ config_load() {
          AUTOPILOT_METRICS AUTOPILOT_METRICS_FILE AUTOPILOT_METRICS_SINK
 }
 
+# source_repo_resolve — resolve the caller's git context into the globals the
+# pipeline needs: CWD (invocation dir, kept so relative plan paths resolve
+# against it) and SOURCE_REPO (the PRIMARY checkout — worktrees are created
+# from it, the verify-merge checks out main in it, and .autopilot-state/ lives
+# there; `git worktree list` prints it first). `git rev-parse` handles
+# subdirectories and linked worktrees (where .git is a file, not a directory).
+# rc 1 (log_err) outside a git repo. Extracted verbatim from bin/autopilot so
+# the verb layer (lib/verbs.sh) shares the exact classic derivation; the
+# linked-worktree log_info goes to stdout as before — verb callers redirect it.
+source_repo_resolve() {
+  CWD="$(pwd)"
+  SOURCE_REPO="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$SOURCE_REPO" ]] || { log_err "Run from inside a git repo (cwd: $CWD)"; return 1; }
+  local _primary
+  _primary="$(git -C "$CWD" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+  if [[ -n "$_primary" && "$_primary" != "$SOURCE_REPO" ]]; then
+    log_info "Invoked from linked worktree $SOURCE_REPO — using primary checkout $_primary as the source repo."
+    SOURCE_REPO="$_primary"
+  fi
+}
+
 config_project_name() {
   local url name
   if url=$(git config --get remote.origin.url 2>/dev/null) && [[ -n "$url" ]]; then

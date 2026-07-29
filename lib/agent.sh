@@ -159,6 +159,12 @@ run_phase() {
 
   mkdir -p "${WT}/.autopilot/prompts" "${WT}/.autopilot/logs"
   render_prompt "$tmpl" "$rendered" || return 1
+  # Master note (`autopilot step --note`, lib/verbs.sh): appended after the
+  # render so every phase inherits it without touching the templates.
+  # Unset/empty leaves the rendering byte-identical.
+  if [[ -n "${MASTER_NOTE:-}" ]]; then
+    printf '\n## Note from the master\n\n%s\n' "$MASTER_NOTE" >> "$rendered"
+  fi
 
   log_info "Phase ${name} → ${cmd%% *}"
   set_term_title "${TICKET:-autopilot} · ${name}"

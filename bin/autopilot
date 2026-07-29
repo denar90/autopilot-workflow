@@ -40,6 +40,10 @@ source "$AUTOPILOT_ROOT/lib/phase01.sh"
 source "$AUTOPILOT_ROOT/lib/phase06.sh"
 # shellcheck source=../lib/steps.sh
 source "$AUTOPILOT_ROOT/lib/steps.sh"
+# shellcheck source=../lib/reports.sh
+source "$AUTOPILOT_ROOT/lib/reports.sh"
+# shellcheck source=../lib/verbs.sh
+source "$AUTOPILOT_ROOT/lib/verbs.sh"
 
 usage() {
   cat <<EOF
@@ -87,8 +91,23 @@ Env vars (see .autopilotrc.example):
 
 Prerequisite: the agent referenced by AUTOPILOT_AGENT_CMD must have a Linear
 MCP server installed and authenticated.
+
+Verbs (managed-master control surface — see lib/verbs.sh):
+  autopilot step <phase> [--ticket X] [--note "…"]   run exactly one phase
+  autopilot status [--ticket X]                      run state, compact JSON
+  autopilot report <phase> [--ticket X]              last report line of a phase
+  autopilot next [--ticket X]                        next phase name
 EOF
 }
+
+# Managed-master verbs: hand off BEFORE the flag loop and exit — a verb must
+# never fall through to the classic pipeline below.
+case "${1:-}" in
+  step|status|report|next)
+    verb_main "$@"
+    exit $?
+    ;;
+esac
 
 MODE_OVERRIDE=""
 VERIFY_FLAG=""
@@ -128,23 +147,9 @@ if verify_enabled; then
   fi
 fi
 
-# Resolve the repo root from wherever we're invoked. `git rev-parse` handles
-# subdirectories and linked worktrees (where .git is a file, not a directory) —
-# an `-d .git` test would reject both. CWD is kept separately so a relative plan
-# path resolves against the caller's directory, not the repo root.
-CWD="$(pwd)"
-SOURCE_REPO="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || true)"
-[[ -n "$SOURCE_REPO" ]] || { log_err "Run from inside a git repo (cwd: $CWD)"; exit 1; }
-# Invoked from a linked worktree (e.g. resuming while cd'd into ~/wt/…)?
-# SOURCE_REPO must be the PRIMARY checkout: worktrees are created from it, the
-# verify-merge checks out main in it (main is typically held there and can't be
-# checked out in a second worktree), and .autopilot-state/ lives there.
-# `git worktree list` always prints the primary checkout first.
-_primary="$(git -C "$CWD" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
-if [[ -n "$_primary" && "$_primary" != "$SOURCE_REPO" ]]; then
-  log_info "Invoked from linked worktree $SOURCE_REPO — using primary checkout $_primary as the source repo."
-  SOURCE_REPO="$_primary"
-fi
+# Resolve CWD + SOURCE_REPO (primary checkout) from wherever we're invoked —
+# shared with the verb layer; see source_repo_resolve in lib/config.sh.
+source_repo_resolve || exit 1
 
 config_load
 
