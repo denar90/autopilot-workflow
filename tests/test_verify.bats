@@ -324,3 +324,61 @@ teardown() {
   echo garbage > "$r/.autopilot-state/restart.json"
   [ "$(restart_epoch "$r")" = "0" ]
 }
+
+@test "env_remediate: rc 1 instantly with no broadcast when AUTOPILOT_ENV_RESTART_CMD unset" {
+  r="$TMP/repo"; mkdir -p "$r"
+  unset AUTOPILOT_ENV_RESTART_CMD || true
+  export AUTOPILOT_HEALTHCHECK="true"    # even a healthy env: no cmd means no remediation
+  run env_remediate "$r" "autopilot:TICK-1"
+  [ "$status" -ne 0 ]
+  [ ! -f "$r/.autopilot-state/restart.json" ]
+}
+
+@test "env_remediate: restart cmd heals the env — rc 0, restarting→ready, epoch bumped" {
+  r="$TMP/repo"; mkdir -p "$r"
+  restart_announce "$r" earlier && restart_ready "$r"   # pre-existing epoch 1, ready
+  export AUTOPILOT_HEALTHCHECK="test -f '$TMP/up'"
+  export AUTOPILOT_ENV_RESTART_CMD="touch '$TMP/up'"
+  export AUTOPILOT_ENV_RESTART_WAIT=5
+  run env_remediate "$r" "autopilot:TICK-1"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .status "$r/.autopilot-state/restart.json")" = "ready" ]
+  [ "$(jq -r .epoch  "$r/.autopilot-state/restart.json")" = "2" ]     # our announce bumped it
+  [ "$(jq -r .actor  "$r/.autopilot-state/restart.json")" = "autopilot:TICK-1" ]
+}
+
+@test "env_remediate: a failing restart cmd is not fatal when the env comes up anyway" {
+  r="$TMP/repo"; mkdir -p "$r"
+  export AUTOPILOT_HEALTHCHECK="true"
+  export AUTOPILOT_ENV_RESTART_CMD="false"     # cmd fails; poll still finds health
+  export AUTOPILOT_ENV_RESTART_WAIT=5
+  run env_remediate "$r" "autopilot:TICK-1"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .status "$r/.autopilot-state/restart.json")" = "ready" ]
+}
+
+@test "env_remediate: env never heals — rc 1 and restart.json still flipped to ready" {
+  r="$TMP/repo"; mkdir -p "$r"
+  export AUTOPILOT_HEALTHCHECK="false"
+  export AUTOPILOT_ENV_RESTART_CMD="true"
+  export AUTOPILOT_ENV_RESTART_WAIT=1          # small WAIT must keep the poll short
+  run env_remediate "$r" "autopilot:TICK-1"
+  [ "$status" -ne 0 ]
+  [ "$(jq -r .status "$r/.autopilot-state/restart.json")" = "ready" ]  # no stuck restarting
+}
+
+@test "env_remediate is set -e safe as a condition (incl. garbage WAIT)" {
+  r="$TMP/repo"; mkdir -p "$r"
+  run bash -c "set -euo pipefail
+    source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/verify.sh'
+    unset AUTOPILOT_ENV_RESTART_CMD || true
+    if env_remediate '$r' actor >/dev/null; then echo healed; else echo skipped; fi
+    export AUTOPILOT_HEALTHCHECK=true AUTOPILOT_ENV_RESTART_CMD=true
+    export AUTOPILOT_ENV_RESTART_WAIT=garbage   # non-numeric must sanitize, not errexit
+    if env_remediate '$r' actor >/dev/null; then echo healed; else echo skipped; fi
+    echo done"
+  [ "$status" -eq 0 ]
+  [ "${lines[${#lines[@]}-3]}" = "skipped" ]
+  [ "${lines[${#lines[@]}-2]}" = "healed" ]
+  [ "${lines[${#lines[@]}-1]}" = "done" ]
+}

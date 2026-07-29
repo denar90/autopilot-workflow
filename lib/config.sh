@@ -49,6 +49,12 @@ config_load() {
   : "${AUTOPILOT_HEALTHCHECK:=}"          # command that exits 0 when the env is up
   : "${AUTOPILOT_APP_URL:=}"              # base URL agent-browser drives
   : "${AUTOPILOT_BROWSER_CMD:=agent-browser}"
+  # Opt-in command that restarts the dev env; run at most once per env-verify
+  # attempt when the health check fails, wrapped in the restart broadcast
+  # (announce → restart → poll → ready). Empty disables remediation.
+  : "${AUTOPILOT_ENV_RESTART_CMD:=}"
+  # Seconds to poll for health after the restart cmd (non-numeric/0 → 120).
+  : "${AUTOPILOT_ENV_RESTART_WAIT:=120}"
   # Per-run metrics: append a JSON record to AUTOPILOT_METRICS_FILE (off to disable).
   # AUTOPILOT_METRICS_SINK, if set, is a command the record is piped to (PostHog/
   # Langfuse/webhook exporter).
@@ -101,6 +107,8 @@ config_load() {
     agent|inline|phased) ;;
     *) AUTOPILOT_REVIEW_MODE=agent ;;
   esac
+  # Sanitize like AUTOPILOT_LOCK_POLL: garbage/0 falls back to the default.
+  case "$AUTOPILOT_ENV_RESTART_WAIT" in (''|*[!0-9]*|0) AUTOPILOT_ENV_RESTART_WAIT=120 ;; esac
 
   export AUTOPILOT_WORKTREE_BASE AUTOPILOT_MODEL AUTOPILOT_AGENT_CMD \
          AUTOPILOT_MODEL_REVIEW AUTOPILOT_AGENT_CMD_REVIEW \
@@ -111,6 +119,7 @@ config_load() {
          AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
          AUTOPILOT_REVIEW_MODE AUTOPILOT_COMMIT_REVIEW \
          AUTOPILOT_VERIFY AUTOPILOT_HEALTHCHECK AUTOPILOT_APP_URL AUTOPILOT_BROWSER_CMD \
+         AUTOPILOT_ENV_RESTART_CMD AUTOPILOT_ENV_RESTART_WAIT \
          AUTOPILOT_METRICS AUTOPILOT_METRICS_FILE AUTOPILOT_METRICS_SINK
 }
 

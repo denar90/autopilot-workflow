@@ -283,3 +283,31 @@ restart_is_foreign() {
   [[ "$pid" != "$$" ]] || return 1
   kill -0 "$pid" 2>/dev/null
 }
+
+# env_remediate <repo> <actor> — one broadcast-wrapped restart attempt after a
+# failed health gate: announce "restarting" → run AUTOPILOT_ENV_RESTART_CMD →
+# poll env_healthy (1s cadence — cheap, and small AUTOPILOT_ENV_RESTART_WAIT
+# values stay testable) up to AUTOPILOT_ENV_RESTART_WAIT seconds → flip our
+# announcement to ready on BOTH exit paths (pid-scoped: a foreign announce is
+# untouched, and a failed remediation never leaves a stuck "restarting").
+# rc 0 iff the env is healthy after remediation. rc 1 with NO broadcast when
+# AUTOPILOT_ENV_RESTART_CMD is empty — the caller falls to its skip path.
+# The restart cmd's own failure is not fatal (log_warn, poll anyway — the env
+# may come up regardless). Call from the TOP-LEVEL shell (the announce records
+# $$, see restart_announce), in condition position (set -e safe as a condition).
+env_remediate() {
+  local repo="$1" actor="$2" wait="${AUTOPILOT_ENV_RESTART_WAIT:-120}" waited=0 rc=1
+  [[ -n "${AUTOPILOT_ENV_RESTART_CMD:-}" ]] || return 1
+  case "$wait" in (''|*[!0-9]*|0) wait=120 ;; esac   # garbage must not errexit the poll
+  restart_announce "$repo" "$actor" || log_warn "could not write restart broadcast"
+  log_info "Dev env unhealthy — running AUTOPILOT_ENV_RESTART_CMD (up to ${wait}s for health)…"
+  ( eval "$AUTOPILOT_ENV_RESTART_CMD" ) \
+    || log_warn "AUTOPILOT_ENV_RESTART_CMD exited non-zero — polling health anyway."
+  while :; do
+    if env_healthy; then rc=0; break; fi
+    [ "$waited" -ge "$wait" ] && break
+    sleep 1; waited=$((waited + 1))
+  done
+  restart_ready "$repo"
+  return "$rc"
+}

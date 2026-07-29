@@ -312,12 +312,35 @@ step_local_merge() {               # marker: local_merge_done
   verify_lock_release "$SOURCE_REPO"
 }
 
+# _env_verify_browser_run — the healthy-env body of step_env_verify, reached
+# from the originally-healthy path and the post-remediation path alike (extracted
+# so neither duplicates it).
+# io: reads SOURCE_REPO WT AUTOPILOT_APP_URL (run_phase reads the exports
+# step_env_verify set).
+_env_verify_browser_run() {
+  # Flip OUR "restarting" announcement to ready BEFORE the browser phase: the
+  # merge+reload window it protects is over (env is healthy). Otherwise the
+  # phase agent would see our own status:"restarting" for its whole run and
+  # either suppress genuine failures or wait for a ready that can't arrive
+  # while we're blocked on run_phase. Pid-scoped: a foreign announce is
+  # untouched — and a foreign merge DURING our browser run is expected now
+  # (the lock frees after our merge); the agent absorbs it via the epoch rule.
+  restart_ready "$SOURCE_REPO"
+  if browser_available && [[ -n "$AUTOPILOT_APP_URL" ]]; then
+    run_phase 09-browser-verify review || log_warn "browser-verify errored (advisory); continuing."
+    log_ok "Test results: $WT/.autopilot/test-results.md"
+  else
+    log_warn "agent-browser not on PATH or AUTOPILOT_APP_URL unset — recorded no browser results."
+  fi
+}
+
 # Same-process caveat: restart_ready here only flips an announcement made by
 # THIS pid — see "Broadcast pid scoping" in the file header before running
 # this step in a different process than step_local_merge.
-# io: reads SOURCE_REPO WT AUTOPILOT_MODE AUTOPILOT_APP_URL
-# AUTOPILOT_BROWSER_CMD AUTOPILOT_LOCK_POLL; sets _vreply vpoll; sets+exports
-# APP_URL BROWSER_CMD RESTART_EPOCH RESTART_FILE ENV_BRANCH ENV_HEAD ENV_DIRTY.
+# io: reads SOURCE_REPO WT TICKET AUTOPILOT_MODE AUTOPILOT_APP_URL
+# AUTOPILOT_BROWSER_CMD AUTOPILOT_LOCK_POLL AUTOPILOT_ENV_RESTART_CMD (via
+# env_remediate); sets _vreply vpoll; sets+exports APP_URL BROWSER_CMD
+# RESTART_EPOCH RESTART_FILE ENV_BRANCH ENV_HEAD ENV_DIRTY.
 step_env_verify() {                # marker: env_verify_done
   if need env_verify_done; then
     export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
@@ -352,21 +375,18 @@ step_env_verify() {                # marker: env_verify_done
     if [[ "$_vreply" == "skip" ]]; then
       log_warn "Skipping env verification at your request."
     elif env_healthy; then
-      # Flip OUR "restarting" announcement to ready BEFORE the browser phase: the
-      # merge+reload window it protects is over (env is healthy). Otherwise the
-      # phase agent would see our own status:"restarting" for its whole run and
-      # either suppress genuine failures or wait for a ready that can't arrive
-      # while we're blocked on run_phase. Pid-scoped: a foreign announce is
-      # untouched — and a foreign merge DURING our browser run is expected now
-      # (the lock frees after our merge); the agent absorbs it via the epoch rule.
-      restart_ready "$SOURCE_REPO"
-      if browser_available && [[ -n "$AUTOPILOT_APP_URL" ]]; then
-        run_phase 09-browser-verify review || log_warn "browser-verify errored (advisory); continuing."
-        log_ok "Test results: $WT/.autopilot/test-results.md"
-      else
-        log_warn "agent-browser not on PATH or AUTOPILOT_APP_URL unset — recorded no browser results."
-      fi
+      _env_verify_browser_run
+    elif env_remediate "$SOURCE_REPO" "autopilot:$TICKET"; then
+      # Remediation restarted the env (announce → restart cmd → healthy). Our
+      # announce bumped the epoch — re-capture so the browser agent's baseline
+      # includes it; otherwise the agent would read our own completed restart
+      # as a fresh foreign one and retry steps for no reason.
+      RESTART_EPOCH=$(restart_epoch "$SOURCE_REPO")
+      export RESTART_EPOCH
+      _env_verify_browser_run
     else
+      # env_remediate is a no-op (rc 1, no broadcast) when AUTOPILOT_ENV_RESTART_CMD
+      # is unset, so the classic behavior lands here unchanged.
       log_warn "Dev env not healthy (AUTOPILOT_HEALTHCHECK failed/unset) — skipping browser verification."
     fi
     # Flip OUR "restarting" announcement (if any) to ready on every exit path;
