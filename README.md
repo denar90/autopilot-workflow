@@ -220,6 +220,8 @@ autopilot --managed <ticket>   # a new master reconstructs from reports.jsonl + 
 autopilot <ticket>             # the classic loop picks up from the same phase marker
 ```
 
+Before resuming, confirm the in-flight step's agent process actually ended — killing the master does not kill a phase agent it had already launched, and an orphaned step keeps running (two agents driving one worktree race each other).
+
 **Exit codes:** `0` only when the run reached phase `merged`. `3` when the master session ended short of it (escalated, stalled, out of turns) — the decision trail is `<worktree>/.autopilot/reports.jsonl`, and the master's final message in `<worktree>/.autopilot/logs/00-master.log` is its diagnosis. Any other nonzero is the master session itself failing (the process rc propagates).
 
 **Run it headless with `--full`.** Managed + interactive needs a live tty: the 03/07 checkpoints talk to you on the terminal while the master blocks on the step. The launcher warns about the combination, and a checkpoint without a usable tty fails fast instead of hanging.
@@ -232,7 +234,7 @@ The master's control surface — equally usable by hand to drive or inspect any 
 
 | Verb | What it does | Stdout |
 | --- | --- | --- |
-| `autopilot step <phase> [--ticket X] [--note "…"]` | Runs exactly one phase, gated by the same marker logic as the classic loop; `--note` appends one sentence of context to the phase prompt | One report JSON (`phase`, `rc`, `duration_s`, `cost_usd`, `open_findings`, `artifacts`, `error_tail`, `session_id`), also appended to `reports.jsonl`; exit code = the step's rc |
+| `autopilot step <phase> [--ticket X] [--note "…"]` | Runs exactly one phase, gated by the same marker logic as the classic loop; `--note` appends one sentence of context to the phase prompt | One report JSON (`phase`, `rc`, `duration_s`, `ts`, `cost_usd`, `open_findings`, `artifacts`, `error_tail`, `session_id`), also appended to `reports.jsonl`; exit code = the step's rc |
 | `autopilot status [--ticket X]` | Where the run is and what comes next | One compact JSON object (`ticket`, `phase`, `next`, `open_findings`, `total_cost_usd`, `branch`, `worktree`, `verify`, `review_mode_used`, `last_report`) |
 | `autopilot next [--ticket X]` | Next phase to run | The phase name; nothing + rc 1 when the pipeline is complete |
 | `autopilot report <phase> [--ticket X]` | Re-reads a phase's last result | That phase's last `reports.jsonl` line; rc 1 when none |

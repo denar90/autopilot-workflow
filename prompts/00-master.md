@@ -102,7 +102,9 @@ autopilot report <phase> --ticket {{TICKET}}       # last report line for a phas
 
 Retry budget: a phase gets at most 2 re-steps TOTAL across ALL classifications.
 Re-steps already visible in `{{WT}}/.autopilot/reports.jsonl` (a previous master's
-attempts included) count against it. Budget spent and still failing → STRUCTURAL.
+attempts included) count against it. A step killed hard (SIGKILL) leaves NO report
+line — when the phase log shows an attempt that reports.jsonl lacks, count it
+against the budget anyway. Budget spent and still failing → STRUCTURAL.
 
 A step can legitimately run an hour or more. If a step call ever comes back as
 timed-out or backgrounded instead of finishing, do NOT re-step: first confirm the

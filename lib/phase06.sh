@@ -30,6 +30,18 @@ emit_ready_file() {
   mv -f "$AUTOPILOT_QUEUE_DIR/$ticket.ready.json.tmp" "$AUTOPILOT_QUEUE_DIR/$ticket.ready.json"
 }
 
+# phase06_action — the review decision for this run. The in-process env var
+# wins (classic loop: checkpoint_review exported it moments ago in this very
+# shell); otherwise the decision checkpoint_review persisted into state.json
+# (managed mode: `step 07-checkpoint` and `step 06-merged` are SEPARATE
+# processes, so the export never arrives); hold when neither exists.
+phase06_action() {
+  local a="${_AUTOPILOT_REVIEW_DECISION:-}"
+  [[ -n "$a" ]] || a=$(jq -r '.review_decision // empty' "$WT/.autopilot/state.json" 2>/dev/null) || a=""
+  [[ -n "$a" ]] || a="hold"
+  printf '%s\n' "$a"
+}
+
 phase06_merge_or_pr() {
   local branch base ticket ticket_url head_sha pr_url="" main_branch action
   branch=$(jq -r .branch "$WT/.autopilot/state.json")
@@ -38,7 +50,7 @@ phase06_merge_or_pr() {
   ticket=$(jq -r '.identifier // .ticket // empty' "$WT/.autopilot/ticket.json" 2>/dev/null)
   ticket_url=$(jq -r '.url // empty' "$WT/.autopilot/ticket.json" 2>/dev/null)
   head_sha=$(git -C "$WT" rev-parse HEAD)
-  action="${_AUTOPILOT_REVIEW_DECISION:-hold}"
+  action="$(phase06_action)"
 
   # merge/pr/preview all need an origin remote. On a local-only repo, skip the
   # push and leave the work on its branch for manual integration.

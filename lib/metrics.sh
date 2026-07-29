@@ -12,7 +12,10 @@ metrics_enabled() {
 # metrics_build_record <wt> — print one JSON object summarizing the run. Reads
 # state.json + feedback.json + each phase log's final result event. Run-level
 # context comes from the environment: TICKET, PROJECT, AUTOPILOT_MODE,
-# _AUTOPILOT_REVIEW_DECISION, METRICS_TS. Returns non-zero if state.json is absent.
+# _AUTOPILOT_REVIEW_DECISION, METRICS_TS. final_action falls back to state.json
+# .review_decision when the env var is absent — in a managed run the checkpoint
+# happened in another process, so only the persisted decision reaches the
+# launcher's EXIT-trap metrics_emit. Returns non-zero if state.json is absent.
 metrics_build_record() {
   local wt="$1"
   local sf="$wt/.autopilot/state.json" ff="$wt/.autopilot/feedback.json"
@@ -48,7 +51,7 @@ metrics_build_record() {
         ticket: (if $ticket == "" then ($st.ticket // null) else $ticket end),
         project: (if $project == "" then null else $project end),
         mode: (if $mode == "" then null else $mode end),
-        final_action: (if $action == "" then null else $action end),
+        final_action: (if $action == "" then ($st.review_decision // null) else $action end),
         phase: $st.phase,
         cost_usd: ($st.total_cost_usd // 0),
         cycles: (($fb.cycles // []) | length),

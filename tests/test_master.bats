@@ -177,6 +177,72 @@ EOF
   [[ "$output" == *tty* ]]
 }
 
+# --- review-decision persistence (cross-process) ---------------------------------------
+# In managed mode `step 07-checkpoint` and `step 06-merged` are separate
+# processes: the _AUTOPILOT_REVIEW_DECISION export dies with the checkpoint's
+# shell, so the decision must round-trip through state.json .review_decision.
+
+# seed_run — a minimal run dir; prints nothing (sets WT).
+seed_run() {
+  WT="$TMP/wtree"
+  mkdir -p "$WT/.autopilot"
+  printf '{"ticket":"TRA-9","branch":"feature/tra-9","phase":"review_approved","total_cost_usd":0}\n' \
+    > "$WT/.autopilot/state.json"
+  printf '{"items":[]}\n' > "$WT/.autopilot/feedback.json"
+  export WT
+}
+
+@test "checkpoint_review (full) persists the decision; phase06 resolves it in a SEPARATE process" {
+  seed_run
+  srcs="source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/phases.sh'; source '$LIB_DIR/state.sh'; source '$LIB_DIR/checkpoint.sh'; source '$LIB_DIR/phase06.sh'"
+  # process 1: the checkpoint, as `autopilot step 07-checkpoint` runs it
+  run bash -c "set -euo pipefail; $srcs
+    export WT='$WT' AUTOPILOT_MODE=full AUTOPILOT_DEFAULT_ACTION=pr
+    checkpoint_review feature/tra-9 3"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .review_decision "$WT/.autopilot/state.json")" = "pr" ]
+  # process 2: phase06's action resolution, as `autopilot step 06-merged` runs it
+  run bash -c "set -euo pipefail; $srcs
+    export WT='$WT'; unset _AUTOPILOT_REVIEW_DECISION
+    phase06_action"
+  [ "$status" -eq 0 ]
+  [ "$output" = "pr" ]
+}
+
+@test "phase06_action precedence: in-process env wins; persisted next; hold when neither" {
+  seed_run
+  source "$LIB_DIR/ui.sh"
+  source "$LIB_DIR/phases.sh"
+  source "$LIB_DIR/state.sh"
+  source "$LIB_DIR/phase06.sh"
+  # neither env nor persisted → hold
+  unset _AUTOPILOT_REVIEW_DECISION
+  [ "$(phase06_action)" = "hold" ]
+  # persisted only → persisted
+  state_set review_decision pr
+  [ "$(phase06_action)" = "pr" ]
+  # env set in-process (classic loop) → env wins over persisted
+  _AUTOPILOT_REVIEW_DECISION=merge
+  [ "$(phase06_action)" = "merge" ]
+}
+
+@test "metrics final_action falls back to the persisted review_decision (managed launcher)" {
+  seed_run
+  source "$LIB_DIR/ui.sh"
+  source "$LIB_DIR/phases.sh"
+  source "$LIB_DIR/state.sh"
+  source "$LIB_DIR/metrics.sh"
+  state_set review_decision pr
+  unset _AUTOPILOT_REVIEW_DECISION
+  run metrics_build_record "$WT"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r .final_action)" = "pr" ]
+  # classic in-process env var still wins
+  export _AUTOPILOT_REVIEW_DECISION=merge
+  run metrics_build_record "$WT"
+  [ "$(echo "$output" | jq -r .final_action)" = "merge" ]
+}
+
 # --- flag gating ---------------------------------------------------------------------
 
 @test "--managed without an input argument is a usage error (rc 2)" {

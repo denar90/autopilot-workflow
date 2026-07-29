@@ -10,10 +10,11 @@ into the master. This is the stepping stone to a multi-ticket factory.
 - **Authority:** bash stays truth. Phases, markers, locks, broadcasts, resume
   — all unchanged. The master adds judgment *between* steps and physically
   cannot corrupt a run (`step` refuses out-of-order requests via `need`).
-- **Powers:** adaptive within rails. Master picks review mode / verify
-  flavor, retries with diagnosis, remediates transient failures, escalates
-  when stuck. It never skips a quality gate, never edits code, never touches
-  git directly — conductor, not player.
+- **Powers:** adaptive within rails. The master classifies failures, retries
+  with a `--note` diagnosis, remediates transient failures, and escalates
+  when stuck. Review mode and verify flavor are NOT its calls — config and
+  CLI flags fix those before it starts. It never skips a quality gate, never
+  edits code, never touches git directly — conductor, not player.
 - **Runtime:** one headless claude session per ticket
   (`autopilot --managed <ticket>`), foreground, same stream-json plumbing as
   phases, logged to `.autopilot/logs/00-master.log`, model
@@ -33,8 +34,9 @@ verbatim. Every step prints a report to stdout and appends it to
 `.autopilot/reports.jsonl`:
 
 ```json
-{ "phase": "05a-reviewer", "rc": 0, "cost_usd": 1.42, "duration_s": 210,
-  "open_findings": 3, "artifacts": [".autopilot/feedback.json"],
+{ "phase": "05-review-cycles", "rc": 0, "cost_usd": 1.42, "duration_s": 210,
+  "ts": "2026-07-29T12:00:00Z", "open_findings": 3,
+  "artifacts": [".autopilot/feedback.json"],
   "error_tail": null, "session_id": "9c3b…" }
 ```
 
