@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# State management. Requires $WT and phases.sh to be sourced.
-# (Exception: resolve_wt below takes no $WT — it's how verb commands FIND it.)
+# State management. Requires $WT and phases.sh to be sourced; resolve_wt also
+# needs ui.sh (log_err) and config.sh (config_project_name, plus a loaded
+# AUTOPILOT_WORKTREE_BASE via config_load).
+# (Exception: resolve_wt takes no $WT — it's how verb commands FIND it.)
 
 _state_file() { echo "$WT/.autopilot/state.json"; }
 
@@ -81,9 +83,12 @@ state_read_last_wt() {
 #   2. else a UNIQUE prefix match `<arg>-*` among dirs carrying
 #      .autopilot/state.json → print it; >1 match is ambiguous → rc 1 listing
 #      candidates (never guess); 0 matches → rc 1.
+# A "run dir" is defined by .autopilot/state.json presence — deliberate: git
+# validity is not checked here (the verb layer deals with broken worktrees).
 # PROJECT precedence: $2 > preset $PROJECT > config_project_name — the latter
 # reads the CURRENT repo, so without $2/$PROJECT this must be called from
-# within the source repo. set -e safe as `if resolve_wt X; then` and as
+# within the source repo. Requires config_load to have run (guards on
+# AUTOPILOT_WORKTREE_BASE). set -e safe as `if resolve_wt X; then` and as
 # `wt=$(resolve_wt X)`.
 resolve_wt() {
   local arg="${1:-}" project="${2:-${PROJECT:-}}"
@@ -91,9 +96,18 @@ resolve_wt() {
     log_err "resolve_wt: missing ticket/slug argument"
     return 1
   fi
+  if [[ -z "${AUTOPILOT_WORKTREE_BASE:-}" ]]; then
+    log_err "resolve_wt: AUTOPILOT_WORKTREE_BASE is unset — run config_load first"
+    return 1
+  fi
   [[ -n "$project" ]] || project=$(config_project_name)
   local key base
   key=$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')
+  # Tickets and slugs are [a-z0-9._-] only; reject anything else so the
+  # prefix glob below can't be driven by metacharacters (e.g. 'tra-1*').
+  case "$key" in
+    *[!a-z0-9._-]*) log_err "resolve_wt: invalid ticket/slug: $arg"; return 1 ;;
+  esac
   base="${AUTOPILOT_WORKTREE_BASE}/${project}"
 
   # Exact dir name (Linear mode: dir == lowercased ticket; plan mode: == slug).
@@ -116,7 +130,11 @@ resolve_wt() {
   fi
   if [[ "$count" -gt 1 ]]; then
     log_err "resolve_wt: '$arg' is ambiguous under $base — candidates:"
-    printf '%s' "$matches" >&2
+    # Indent each candidate so no error-path line is a bare, capturable path
+    # (a caller merging 2>&1 must never mistake stderr for the answer).
+    printf '%s' "$matches" | while IFS= read -r dir; do
+      printf '  - %s\n' "$dir" >&2
+    done
     return 1
   fi
   log_err "resolve_wt: no run worktree for '$arg' under $base (no $key or unique $key-* dir with .autopilot/state.json)"

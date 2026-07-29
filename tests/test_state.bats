@@ -201,8 +201,14 @@ teardown() {
   run resolve_wt tra-1431 proj
   [ "$status" -eq 1 ]
   [[ "$output" == *ambiguous* ]]
-  [[ "$output" == *tra-1431-add-widget* ]]
-  [[ "$output" == *tra-1431-fix-widget* ]]
+  # Candidates are indented ('  - /path') so no error-path line is a bare
+  # path a 2>&1-capturing caller could mistake for the answer.
+  [[ "$output" == *"  - $TMP/wt/proj/tra-1431-add-widget"* ]]
+  [[ "$output" == *"  - $TMP/wt/proj/tra-1431-fix-widget"* ]]
+  while IFS= read -r line; do
+    [[ "$line" == /* ]] && return 1
+  done <<< "$output"
+  true
 }
 
 @test "resolve_wt: missing run returns 1 with an error" {
@@ -285,4 +291,19 @@ teardown() {
   export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
   run resolve_wt "" proj
   [ "$status" -eq 1 ]
+}
+
+@test "resolve_wt: rejects glob metacharacters in the argument" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431
+  run resolve_wt 'tra-1*' proj
+  [ "$status" -eq 1 ]
+  [[ "$output" == *invalid* ]]
+}
+
+@test "resolve_wt: returns 1 when AUTOPILOT_WORKTREE_BASE is unset" {
+  unset AUTOPILOT_WORKTREE_BASE
+  run resolve_wt tra-1431 proj
+  [ "$status" -eq 1 ]
+  [[ "$output" == *AUTOPILOT_WORKTREE_BASE* ]]
 }
