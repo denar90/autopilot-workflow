@@ -3,12 +3,22 @@
 load helpers
 
 setup() {
+  source "$LIB_DIR/ui.sh"
+  source "$LIB_DIR/config.sh"
   source "$LIB_DIR/phases.sh"
   source "$LIB_DIR/state.sh"
   TMP="$(mktemp -d)"
   export WT="$TMP"
   mkdir -p "$WT/.autopilot"
   cp "$LIB_DIR/../templates/state.json" "$WT/.autopilot/state.json"
+}
+
+# make_run <project> <dirname> — create a fake existing run worktree (a dir
+# carrying .autopilot/state.json) under the test's worktree base.
+make_run() {
+  mkdir -p "$AUTOPILOT_WORKTREE_BASE/$1/$2/.autopilot"
+  printf '{"phase":"implement_done"}\n' \
+    > "$AUTOPILOT_WORKTREE_BASE/$1/$2/.autopilot/state.json"
 }
 
 teardown() {
@@ -156,4 +166,123 @@ teardown() {
   state_write_last_wt "/wt"
   [ -f "$HOME/.local/state/autopilot/last-wt" ]
   [ "$(cat "$HOME/.local/state/autopilot/last-wt")" = "/wt" ]
+}
+
+# --- resolve_wt -------------------------------------------------------------
+
+@test "resolve_wt: exact dir match (Linear-mode dir = lowercased ticket)" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431
+  run resolve_wt tra-1431 proj
+  [ "$status" -eq 0 ]
+  [ "$output" = "$TMP/wt/proj/tra-1431" ]
+}
+
+@test "resolve_wt: case-insensitive — TRA-1431 finds tra-1431" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431
+  run resolve_wt TRA-1431 proj
+  [ "$status" -eq 0 ]
+  [ "$output" = "$TMP/wt/proj/tra-1431" ]
+}
+
+@test "resolve_wt: unique prefix match (plan-mode slug dir)" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431-add-widget
+  run resolve_wt TRA-1431 proj
+  [ "$status" -eq 0 ]
+  [ "$output" = "$TMP/wt/proj/tra-1431-add-widget" ]
+}
+
+@test "resolve_wt: ambiguous prefix returns 1 and lists candidates on stderr" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431-add-widget
+  make_run proj tra-1431-fix-widget
+  run resolve_wt tra-1431 proj
+  [ "$status" -eq 1 ]
+  [[ "$output" == *ambiguous* ]]
+  [[ "$output" == *tra-1431-add-widget* ]]
+  [[ "$output" == *tra-1431-fix-widget* ]]
+}
+
+@test "resolve_wt: missing run returns 1 with an error" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  mkdir -p "$AUTOPILOT_WORKTREE_BASE/proj"
+  run resolve_wt tra-9999 proj
+  [ "$status" -eq 1 ]
+  [[ "$output" == *tra-9999* ]]
+}
+
+@test "resolve_wt: dir without .autopilot/state.json is not a run" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  mkdir -p "$AUTOPILOT_WORKTREE_BASE/proj/tra-1431"
+  run resolve_wt tra-1431 proj
+  [ "$status" -eq 1 ]
+}
+
+@test "resolve_wt: prefix candidates without state.json are ignored (no false ambiguity)" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431-add-widget
+  mkdir -p "$AUTOPILOT_WORKTREE_BASE/proj/tra-1431-stale-dir"
+  run resolve_wt tra-1431 proj
+  [ "$status" -eq 0 ]
+  [ "$output" = "$TMP/wt/proj/tra-1431-add-widget" ]
+}
+
+@test "resolve_wt: does not match an unrelated longer ticket (tra-143 vs tra-1431)" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431
+  run resolve_wt tra-143 proj
+  [ "$status" -eq 1 ]
+}
+
+@test "resolve_wt: honors preset \$PROJECT when no second arg" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run presetproj tra-77
+  PROJECT=presetproj run resolve_wt tra-77
+  [ "$status" -eq 0 ]
+  [ "$output" = "$TMP/wt/presetproj/tra-77" ]
+}
+
+@test "resolve_wt: explicit project arg overrides preset \$PROJECT" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run argproj tra-77
+  make_run envproj tra-77
+  PROJECT=envproj run resolve_wt tra-77 argproj
+  [ "$status" -eq 0 ]
+  [ "$output" = "$TMP/wt/argproj/tra-77" ]
+}
+
+@test "resolve_wt: stdout carries only the path (errors go to stderr)" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431-add-widget
+  out=$(resolve_wt TRA-1431 proj)
+  [ "$out" = "$TMP/wt/proj/tra-1431-add-widget" ]
+  err_out=$(resolve_wt tra-9999 proj 2>/dev/null) || true
+  [ -z "$err_out" ]
+}
+
+@test "resolve_wt: set -e safe as a condition and in assignment position" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  make_run proj tra-1431
+  run bash -c "
+    set -e
+    source '$LIB_DIR/ui.sh'
+    source '$LIB_DIR/config.sh'
+    source '$LIB_DIR/phases.sh'
+    source '$LIB_DIR/state.sh'
+    export AUTOPILOT_WORKTREE_BASE='$TMP/wt'
+    if resolve_wt tra-9999 proj 2>/dev/null; then exit 2; fi
+    wt=\$(resolve_wt tra-1431 proj)
+    [ \"\$wt\" = '$TMP/wt/proj/tra-1431' ]
+    echo survived
+  "
+  [ "$status" -eq 0 ]
+  [[ "$output" == *survived* ]]
+}
+
+@test "resolve_wt: empty argument returns 1" {
+  export AUTOPILOT_WORKTREE_BASE="$TMP/wt"
+  run resolve_wt "" proj
+  [ "$status" -eq 1 ]
 }

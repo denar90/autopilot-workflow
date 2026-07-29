@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # State management. Requires $WT and phases.sh to be sourced.
+# (Exception: resolve_wt below takes no $WT — it's how verb commands FIND it.)
 
 _state_file() { echo "$WT/.autopilot/state.json"; }
 
@@ -68,4 +69,56 @@ state_read_last_wt() {
   marker=$(_last_wt_marker)
   [[ -f "$marker" ]] && cat "$marker"
   return 0
+}
+
+# resolve_wt <ticket-or-slug> [project]
+# Print the worktree dir of an EXISTING run (one phase01 already created) on
+# stdout; rc 1 (with log_err on stderr) when it can't be resolved. Does NOT
+# re-derive from a Linear URL — it locates dirs bin/autopilot composed as
+# ${AUTOPILOT_WORKTREE_BASE}/${PROJECT}/<lowercased ticket> (Linear mode) or
+# …/<plan slug> (plan-file mode). Resolution, on the lowercased argument:
+#   1. exact dir match carrying .autopilot/state.json  → print it
+#   2. else a UNIQUE prefix match `<arg>-*` among dirs carrying
+#      .autopilot/state.json → print it; >1 match is ambiguous → rc 1 listing
+#      candidates (never guess); 0 matches → rc 1.
+# PROJECT precedence: $2 > preset $PROJECT > config_project_name — the latter
+# reads the CURRENT repo, so without $2/$PROJECT this must be called from
+# within the source repo. set -e safe as `if resolve_wt X; then` and as
+# `wt=$(resolve_wt X)`.
+resolve_wt() {
+  local arg="${1:-}" project="${2:-${PROJECT:-}}"
+  if [[ -z "$arg" ]]; then
+    log_err "resolve_wt: missing ticket/slug argument"
+    return 1
+  fi
+  [[ -n "$project" ]] || project=$(config_project_name)
+  local key base
+  key=$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')
+  base="${AUTOPILOT_WORKTREE_BASE}/${project}"
+
+  # Exact dir name (Linear mode: dir == lowercased ticket; plan mode: == slug).
+  if [[ -f "$base/$key/.autopilot/state.json" ]]; then
+    printf '%s\n' "$base/$key"
+    return 0
+  fi
+
+  # Unique prefix match among run dirs. An unmatched glob stays literal in
+  # bash 3.2 (no nullglob) — the -d test filters it out.
+  local dir matches="" count=0
+  for dir in "$base/$key"-*; do
+    [[ -d "$dir" && -f "$dir/.autopilot/state.json" ]] || continue
+    matches="${matches}${dir}"$'\n'
+    count=$((count + 1))
+  done
+  if [[ "$count" -eq 1 ]]; then
+    printf '%s' "$matches"
+    return 0
+  fi
+  if [[ "$count" -gt 1 ]]; then
+    log_err "resolve_wt: '$arg' is ambiguous under $base — candidates:"
+    printf '%s' "$matches" >&2
+    return 1
+  fi
+  log_err "resolve_wt: no run worktree for '$arg' under $base (no $key or unique $key-* dir with .autopilot/state.json)"
+  return 1
 }
