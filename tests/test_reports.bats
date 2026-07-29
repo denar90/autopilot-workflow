@@ -38,7 +38,8 @@ _state() {  # _state <total_cost_usd>
   [ "$(echo "$output" | jq -r '.duration_s | type')" = "number" ]
   [ "$(echo "$output" | jq -r .duration_s)" = "210" ]
   [ "$(echo "$output" | jq -r '.cost_usd | type')" = "number" ]
-  [ "$(echo "$output" | jq -r '.open_findings | type')" = "number" ]
+  t=$(echo "$output" | jq -r '.open_findings | type')
+  [ "$t" = "number" ] || [ "$t" = "null" ]   # schema: number, or null when unknowable
   [ "$(echo "$output" | jq -r .open_findings)" = "1" ]
   [ "$(echo "$output" | jq -r '.artifacts | type')" = "array" ]
   [ "$(echo "$output" | jq -r '.error_tail | type')" = "null" ]
@@ -80,6 +81,18 @@ _state() {  # _state <total_cost_usd>
   run report_emit 02-research 0 10 0
   [ "$status" -eq 0 ]
   [ "$(echo "$output" | jq -r .cost_usd)" = "0" ]
+}
+
+@test "open_findings is null when feedback.json exists but is corrupt (not forgeable as converged)" {
+  _state 0
+  printf '{ this is not json' > "$WT/.autopilot/feedback.json"
+  run report_emit 05a-reviewer 0 5 0
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r '.open_findings | type')" = "null" ]
+  # missing file still reads 0 (no findings recorded is a real, known state)
+  rm "$WT/.autopilot/feedback.json"
+  run report_emit 05a-reviewer 0 5 0
+  [ "$(echo "$output" | jq -r .open_findings)" = "0" ]
 }
 
 # --- error_tail -----------------------------------------------------------------
@@ -173,6 +186,36 @@ _state() {  # _state <total_cost_usd>
   [ "$(echo "$output" | jq -r '.session_id | type')" = "null" ]
   printf 'plain text, no ids here\n' > "$WT/.autopilot/logs/04-implement.log"
   run report_emit 04-implement 0 5 0
+  [ "$(echo "$output" | jq -r '.session_id | type')" = "null" ]
+}
+
+# --- logfile override (aggregate phases) ------------------------------------------
+
+@test "5th arg overrides the derived log for error_tail and session_id" {
+  _state 0
+  printf '%s\n' \
+    '{"type":"system","subtype":"init","session_id":"deadbeef-1111-2222-3333-444455556666","model":"m"}' \
+    'fixer exploded here' \
+    > "$WT/.autopilot/logs/05c-fixer.log"
+  # aggregate phase: no 05-review-cycles.log exists — override points at 05c
+  run report_emit 05-review-cycles 1 5 0 "$WT/.autopilot/logs/05c-fixer.log"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -r .error_tail | grep -q "fixer exploded here"
+  [ "$(echo "$output" | jq -r .session_id)" = "deadbeef-1111-2222-3333-444455556666" ]
+}
+
+@test "without a 5th arg the derived <phase>.log is used, as before" {
+  _state 0
+  printf '%s\n' \
+    '{"type":"system","session_id":"cafebabe-1111-2222-3333-444455556666"}' \
+    'derived log tail' \
+    > "$WT/.autopilot/logs/04-implement.log"
+  run report_emit 04-implement 1 5 0
+  echo "$output" | jq -r .error_tail | grep -q "derived log tail"
+  [ "$(echo "$output" | jq -r .session_id)" = "cafebabe-1111-2222-3333-444455556666" ]
+  # and an aggregate phase without an override stays null on both
+  run report_emit 05-review-cycles 1 5 0
+  [ "$(echo "$output" | jq -r '.error_tail | type')" = "null" ]
   [ "$(echo "$output" | jq -r '.session_id | type')" = "null" ]
 }
 

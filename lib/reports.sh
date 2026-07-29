@@ -4,9 +4,9 @@
 # line to $WT/.autopilot/reports.jsonl. The master reads reports, never raw
 # logs (it greps a log only when diagnosing a failure).
 #
-# Requires $WT (worktree root, consistent with the rest of the lib) and these
-# sourced first: ui.sh (log_warn), review.sh (feedback_open_count), agent.sh
-# (phase_session_id).
+# Uses $WT (worktree root, consistent with the rest of the lib; unset degrades,
+# see report_emit) and these sourced first: ui.sh (log_warn), review.sh
+# (feedback_open_count), agent.sh (phase_session_id).
 #
 # report_emit is the failure-path reporter for EVERYTHING, so it must never
 # itself fail: it is set -e safe as a bare statement under `set -euo pipefail`,
@@ -16,7 +16,7 @@
 # _report_int <value> — <value> if it is a plain non-negative integer, else 0.
 _report_int() {
   case "${1:-}" in
-    ''|*[!0-9]*) echo 0 ;;
+    ''|*[!0-9]*) printf '0\n' ;;
     *)           printf '%s\n' "$1" ;;
   esac
 }
@@ -26,15 +26,21 @@ _report_num() {
   jq -n --arg x "${1:-}" '$x | tonumber' 2>/dev/null || echo 0
 }
 
-# report_emit <phase> <rc> <duration_s> <cost_before>
+# report_emit <phase> <rc> <duration_s> <cost_before> [logfile]
 # Assemble and emit the step report:
 #   phase, rc, duration_s, ts (UTC ISO)
 #   cost_usd       state .total_cost_usd minus <cost_before>, 4dp, floor 0
-#   open_findings  feedback_open_count of $WT/.autopilot/feedback.json
+#   open_findings  feedback_open_count of $WT/.autopilot/feedback.json —
+#                  but null when the file exists yet is not valid JSON: 0 is
+#                  the convergence signal and the resumed master's memory, so
+#                  a corrupt file must read as "unknown", never as "converged"
 #   artifacts      fixed per-phase map, filtered to files that exist on disk
 #   error_tail     rc != 0: last 3 log lines, ANSI/control-stripped, ~200
 #                  chars per line; null on success or when the log is missing
 #   session_id     phase_session_id of the phase log, else null
+# [logfile] overrides the derived $WT/.autopilot/logs/<phase>.log — for
+# aggregate phases (e.g. 05-review-cycles) that have no log of their own but
+# should report the tail/session of the sub-phase log that actually failed.
 # Prints the JSON to stdout AND appends it (compact, one line) to
 # $WT/.autopilot/reports.jsonl. ALWAYS returns 0 (see file header).
 report_emit() {
@@ -52,10 +58,20 @@ report_emit() {
   cost=$(jq -n --argjson t "$total" --argjson b "$before" \
     '((($t - $b) * 10000 | round) / 10000) | if . < 0 then 0 else . end' 2>/dev/null) || cost=0
 
-  open=$(feedback_open_count "$wt/.autopilot/feedback.json" 2>/dev/null) || open=0
-  open=$(_report_int "$open")
+  # open_findings as a JSON literal: a number, or null when feedback.json is
+  # present but corrupt (report_emit-local check — feedback_open_count itself
+  # stays 0-on-garbage, the convergence loop depends on that).
+  if [[ -f "$wt/.autopilot/feedback.json" ]] \
+      && ! jq empty "$wt/.autopilot/feedback.json" >/dev/null 2>&1; then
+    open="null"
+  else
+    open=$(feedback_open_count "$wt/.autopilot/feedback.json" 2>/dev/null) || open=0
+    open=$(_report_int "$open")
+  fi
 
   # Fixed per-phase artifact map; only paths that actually exist make the list.
+  # 07a/07b/07c is deliberate (the test-plan phases only) — 07-visual-verify
+  # writes feedback items, not test-plan.md, and stays unmapped.
   local art="" artifacts='[]'
   case "$phase" in
     03*)            art=".autopilot/plan.md" ;;
@@ -69,7 +85,7 @@ report_emit() {
 
   # Failure tail: printable text only (ANSI + control chars stripped, each
   # line cut to ~200 chars) — JSON-safe via --arg below. Empty ⇒ null.
-  local logf="$wt/.autopilot/logs/${phase}.log" tail_txt="" esc
+  local logf="${5:-$wt/.autopilot/logs/${phase}.log}" tail_txt="" esc
   if [[ "$rc" -ne 0 && -f "$logf" ]]; then
     esc=$(printf '\033')
     tail_txt=$(tail -n 3 "$logf" 2>/dev/null \
