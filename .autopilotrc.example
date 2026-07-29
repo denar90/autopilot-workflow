@@ -13,12 +13,17 @@
 
 # Which CLI runs the phases: claude (default) or codex. Anything else falls back
 # to claude. With codex, all three profiles (primary/review/master) become
-# `codex exec --json --sandbox workspace-write` invocations (no network in the
-# sandbox; override AUTOPILOT_AGENT_CMD with -s danger-full-access if needed),
-# the claude-* model defaults below are ignored (see AUTOPILOT_CODEX_MODEL),
-# inline review is pinned to phased, and the cross-review seam inverts to
-# claude (see AUTOPILOT_CODEX_CMD).
+# `codex exec --json --sandbox $AUTOPILOT_CODEX_SANDBOX` invocations, the
+# claude-* model defaults below are ignored (see AUTOPILOT_CODEX_MODEL), inline
+# review is pinned to phased, and the cross-review seam inverts to claude (see
+# AUTOPILOT_CODEX_CMD).
 # : "${AUTOPILOT_AGENT:=codex}"
+
+# Codex sandbox. Default danger-full-access = parity with the claude path's
+# bypassPermissions. workspace-write has NO NETWORK: browser-verify can't reach
+# localhost/agent-browser, implement can't install a dependency, research can't
+# fetch docs. Opt in only if you accept those limits.
+# : "${AUTOPILOT_CODEX_SANDBOX:=workspace-write}"
 
 # Model for codex-agent commands. Empty (default) omits --model so codex uses
 # its own configured default (~/.codex/config.toml). Only consulted while the

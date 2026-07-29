@@ -120,11 +120,14 @@ config_load() {
     # commands: _codex_model_resolve maps them to AUTOPILOT_CODEX_MODEL (empty
     # → --model omitted; codex uses its own default). User overrides of the
     # AUTOPILOT_AGENT_CMD* vars in env/.autopilotrc still win (`:=`).
-    # --sandbox workspace-write == the deprecated --full-auto (kept only in the
-    # historical cross default below) without the per-phase deprecation noise.
-    # No network in the sandbox: override AUTOPILOT_AGENT_CMD with
-    # `-s danger-full-access` if your phases must reach the network.
-    local _codex_base="codex exec --json --sandbox workspace-write" _cxm
+    # Sandbox: default to danger-full-access for PARITY with the claude path,
+    # which runs --permission-mode bypassPermissions (also unrestricted). The
+    # stricter workspace-write has NO NETWORK, which breaks real phases: the
+    # browser-verify agent can't reach localhost/agent-browser, implement can't
+    # install a new dep, research can't fetch docs. Set AUTOPILOT_CODEX_SANDBOX=
+    # workspace-write to opt into the sandbox and accept those limits.
+    : "${AUTOPILOT_CODEX_SANDBOX:=danger-full-access}"
+    local _codex_base="codex exec --json --sandbox $AUTOPILOT_CODEX_SANDBOX" _cxm
     _cxm=$(_codex_model_resolve "$AUTOPILOT_MODEL")
     : "${AUTOPILOT_AGENT_CMD:=${_codex_base}${_cxm:+ --model $_cxm}}"
     _cxm=$(_codex_model_resolve "$AUTOPILOT_MODEL_REVIEW")
@@ -189,7 +192,7 @@ config_load() {
          AUTOPILOT_MODEL_REVIEW AUTOPILOT_AGENT_CMD_REVIEW \
          AUTOPILOT_MASTER_MODEL AUTOPILOT_AGENT_CMD_MASTER \
          AUTOPILOT_AGENT AUTOPILOT_CODEX_CMD AUTOPILOT_CODEX_MODEL \
-         AUTOPILOT_CODEX_PRICE_IN AUTOPILOT_CODEX_PRICE_OUT \
+         AUTOPILOT_CODEX_PRICE_IN AUTOPILOT_CODEX_PRICE_OUT AUTOPILOT_CODEX_SANDBOX \
          AUTOPILOT_SETUP_CMD AUTOPILOT_VERIFY_CMD AUTOPILOT_SYMLINKS \
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
          AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \

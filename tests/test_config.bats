@@ -268,6 +268,18 @@ _git_init_on() {
 @test "AUTOPILOT_AGENT=codex derives codex-shaped CMD / CMD_REVIEW / CMD_MASTER" {
   export AUTOPILOT_AGENT=codex
   config_load
+  # Default sandbox is danger-full-access: parity with the claude path's
+  # bypassPermissions. workspace-write has no network, which breaks the
+  # browser-verify agent (localhost), implement (dep installs), and research.
+  [ "$AUTOPILOT_CODEX_SANDBOX" = "danger-full-access" ]
+  [[ "$AUTOPILOT_AGENT_CMD" == "codex exec --json --sandbox danger-full-access"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_REVIEW" == "codex exec --json --sandbox danger-full-access"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" == "codex exec --json --sandbox danger-full-access"* ]]
+}
+
+@test "AUTOPILOT_CODEX_SANDBOX override threads into every codex command" {
+  export AUTOPILOT_AGENT=codex AUTOPILOT_CODEX_SANDBOX=workspace-write
+  config_load
   [[ "$AUTOPILOT_AGENT_CMD" == "codex exec --json --sandbox workspace-write"* ]]
   [[ "$AUTOPILOT_AGENT_CMD_REVIEW" == "codex exec --json --sandbox workspace-write"* ]]
   [[ "$AUTOPILOT_AGENT_CMD_MASTER" == "codex exec --json --sandbox workspace-write"* ]]
