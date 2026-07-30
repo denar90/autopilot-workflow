@@ -144,16 +144,22 @@ config_load() {
     # codex_available() is false and review.sh log_warn-skips the cross pass.
     # Only a claude-* review model is threaded in; anything else (a codex
     # model name) must not leak into a claude invocation.
-    if command -v claude >/dev/null 2>&1; then
-      case "$AUTOPILOT_MODEL_REVIEW" in
-        claude-*) : "${AUTOPILOT_CODEX_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}" ;;
-        *)        : "${AUTOPILOT_CODEX_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions}" ;;
-      esac
-    else
-      : "${AUTOPILOT_CODEX_CMD:=}"
+    # `+set` (not `:=`): an explicitly EMPTY AUTOPILOT_CODEX_CMD means "disable
+    # cross-review" — the documented contract that codex_available() implements.
+    # `:=` would treat that empty value as unset and re-derive the default,
+    # silently re-enabling a pass (and its spend) the user turned off.
+    if [[ -z "${AUTOPILOT_CODEX_CMD+set}" ]]; then
+      if command -v claude >/dev/null 2>&1; then
+        case "$AUTOPILOT_MODEL_REVIEW" in
+          claude-*) AUTOPILOT_CODEX_CMD="claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW" ;;
+          *)        AUTOPILOT_CODEX_CMD="claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions" ;;
+        esac
+      else
+        AUTOPILOT_CODEX_CMD=""
+      fi
     fi
   else
-    : "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
+    [[ -z "${AUTOPILOT_CODEX_CMD+set}" ]] && AUTOPILOT_CODEX_CMD="codex exec --json --full-auto"
   fi
 
   # Derived from the (possibly .autopilotrc-overridden) models, so setting

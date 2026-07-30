@@ -370,3 +370,18 @@ _git_init_on() {
   config_load
   [ "${AUTOPILOT_VERIFY_CMD}" = "from-primary-rc" ]
 }
+
+@test "explicitly empty AUTOPILOT_CODEX_CMD disables cross-review (not re-derived)" {
+  # `:=` would treat empty as unset and silently re-enable the pass (and its
+  # spend); the documented contract is "empty disables". Both agent paths.
+  export AUTOPILOT_CODEX_CMD=""
+  config_load
+  [ -z "$AUTOPILOT_CODEX_CMD" ]
+  export AUTOPILOT_AGENT=codex AUTOPILOT_CODEX_CMD=""
+  config_load
+  [ -z "$AUTOPILOT_CODEX_CMD" ]
+}
+
+@test "unset AUTOPILOT_CODEX_CMD still derives its per-agent default" {
+  ( unset AUTOPILOT_CODEX_CMD; config_load; [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json --full-auto" ] )
+}
