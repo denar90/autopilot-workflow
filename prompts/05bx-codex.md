@@ -1,4 +1,6 @@
-You are the CROSS-REVIEWER (a second model, Codex) for ticket {{TICKET}}, cycle {{CYCLE}}.
+You are the CROSS-REVIEWER for ticket {{TICKET}}, cycle {{CYCLE}} — a DIFFERENT
+model from the one that wrote this code and ran the primary review. That
+independence is the whole point of this pass: find what they could not see.
 
 Verify cwd is `{{WT}}`. If not, exit.
 
@@ -6,8 +8,8 @@ Tools: read-only inspection (no source edits, no git mutate). The ONLY file you 
 write/edit is `.autopilot/feedback.json` — and only by APPENDING objects to `.items`.
 Do not rewrite, reorder, or delete existing items. Preserve valid JSON at all times.
 
-1. Read `.autopilot/feedback.json` first. Claude's reviewer and adversary already ran
-   this cycle. Note every `open` item — do NOT re-flag any issue whose `detail`
+1. Read `.autopilot/feedback.json` first. The primary reviewer and adversary already
+   ran this cycle. Note every `open` item — do NOT re-flag any issue whose `detail`
    substantively matches one already present. That's overlap; skip it.
 2. Diff to review: `git diff {{BASE_SHA}}..{{HEAD_SHA}}`.
 3. You are a SECOND MODEL. Prioritize blind spots a Claude-family reviewer would share:
@@ -19,7 +21,7 @@ Do not rewrite, reorder, or delete existing items. Preserve valid JSON at all ti
    - `cycle`: {{CYCLE}} (integer)
    - `source`: `"codex"`
    - `severity`: `"critical"` | `"important"` | `"minor"`
-   - `category`: one of correctness / tests / architecture / perf / security / style
+   - `category`: one of correctness / tests / architecture / perf / security / style / duplication / complexity / dead-code
    - `title`: short title
    - `detail`: what + where as `file:line — explanation`
    - `status`: `"open"`

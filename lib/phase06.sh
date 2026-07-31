@@ -30,6 +30,18 @@ emit_ready_file() {
   mv -f "$AUTOPILOT_QUEUE_DIR/$ticket.ready.json.tmp" "$AUTOPILOT_QUEUE_DIR/$ticket.ready.json"
 }
 
+# phase06_action — the review decision for this run. The in-process env var
+# wins (classic loop: checkpoint_review exported it moments ago in this very
+# shell); otherwise the decision checkpoint_review persisted into state.json
+# (managed mode: `step 07-checkpoint` and `step 06-merged` are SEPARATE
+# processes, so the export never arrives); hold when neither exists.
+phase06_action() {
+  local a="${_AUTOPILOT_REVIEW_DECISION:-}"
+  [[ -n "$a" ]] || a=$(jq -r '.review_decision // empty' "$WT/.autopilot/state.json" 2>/dev/null) || a=""
+  [[ -n "$a" ]] || a="hold"
+  printf '%s\n' "$a"
+}
+
 phase06_merge_or_pr() {
   local branch base ticket ticket_url head_sha pr_url="" main_branch action
   branch=$(jq -r .branch "$WT/.autopilot/state.json")
@@ -38,7 +50,7 @@ phase06_merge_or_pr() {
   ticket=$(jq -r '.identifier // .ticket // empty' "$WT/.autopilot/ticket.json" 2>/dev/null)
   ticket_url=$(jq -r '.url // empty' "$WT/.autopilot/ticket.json" 2>/dev/null)
   head_sha=$(git -C "$WT" rev-parse HEAD)
-  action="${_AUTOPILOT_REVIEW_DECISION:-hold}"
+  action="$(phase06_action)"
 
   # merge/pr/preview all need an origin remote. On a local-only repo, skip the
   # push and leave the work on its branch for manual integration.
@@ -49,11 +61,16 @@ phase06_merge_or_pr() {
     return 0
   fi
 
+  # NOTE: this function is called as `phase06_merge_or_pr || …`, which disables
+  # set -e inside it — so every push/merge MUST be checked explicitly. A rejected
+  # push (e.g. a pre-push hook running tests) must fail the phase, not be recorded
+  # as merged.
   case "$action" in
     merge)
       ( cd "$WT" && git checkout "$main_branch" && git pull --ff-only && \
         git merge --no-ff "$branch" -m "merge: $branch" && \
-        git push origin "$main_branch" )
+        git push origin "$main_branch" ) \
+        || { log_err "merge/push of '$branch' into '$main_branch' failed (conflict, non-ff, or a rejected push — check pre-push hooks/tests). Nothing merged; work is on '$branch' in $WT."; return 1; }
       emit_ready_file "$ticket" "$branch" merge "$ticket_url" "" "$base" "$head_sha" "$WT"
       ;;
     pr)
@@ -63,20 +80,23 @@ phase06_merge_or_pr() {
       if gh_available; then
         ( cd "$WT" && git push -u origin "$branch" && \
           gh pr create --title "$(jq -r .title "$WT/.autopilot/ticket.json")" \
-                       --body-file "$body" )
+                       --body-file "$body" ) \
+          || { log_err "push/PR-create for '$branch' failed (a rejected push — check pre-push hooks/tests — or gh error). No PR opened; work is on '$branch' in $WT."; return 1; }
         pr_url=$(cd "$WT" && gh pr view "$branch" --json url -q .url 2>/dev/null || echo "")
         emit_ready_file "$ticket" "$branch" pr "$ticket_url" "$pr_url" "$base" "$head_sha" "$WT"
       else
         log_warn "gh CLI not available or not authenticated — pushing branch only. Open a PR manually."
-        ( cd "$WT" && git push -u origin "$branch" )
+        ( cd "$WT" && git push -u origin "$branch" ) \
+          || { log_err "push of '$branch' failed (check pre-push hooks/tests). Work is on '$branch' in $WT."; return 1; }
         log_info "Branch pushed: $branch"
         log_info "PR body drafted at: $body"
         emit_ready_file "$ticket" "$branch" push_only "$ticket_url" "" "$base" "$head_sha" "$WT"
       fi
       ;;
     preview)
-      log_info "Preview: branch $branch pushed but not merged."
-      ( cd "$WT" && git push -u origin "$branch" )
+      log_info "Preview: pushing branch $branch (not merged)."
+      ( cd "$WT" && git push -u origin "$branch" ) \
+        || { log_err "push of '$branch' failed (check pre-push hooks/tests). Work is on '$branch' in $WT."; return 1; }
       ;;
     hold)
       log_info "Hold: nothing to push. Worktree preserved at $WT."

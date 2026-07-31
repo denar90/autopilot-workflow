@@ -42,6 +42,45 @@ setup() {
   [ "$(agent_filter_for cross)" = "codex_pretty" ]
 }
 
+# --- agent_filter_for: AUTOPILOT_AGENT seam ------------------------------------
+
+@test "agent_filter_for primary/review/master return codex_pretty under AUTOPILOT_AGENT=codex" {
+  export AUTOPILOT_AGENT=codex
+  [ "$(agent_filter_for primary)" = "codex_pretty" ]
+  [ "$(agent_filter_for review)" = "codex_pretty" ]
+  [ "$(agent_filter_for master)" = "codex_pretty" ]
+}
+
+@test "agent_filter_for primary stays agent_pretty for explicit claude (and unknown agent values)" {
+  export AUTOPILOT_AGENT=claude
+  [ "$(agent_filter_for primary)" = "agent_pretty" ]
+  export AUTOPILOT_AGENT=banana   # config_load normalizes; the filter treats non-codex as claude
+  [ "$(agent_filter_for primary)" = "agent_pretty" ]
+}
+
+@test "agent_filter_for cross follows the cross command's shape (inversion-aware)" {
+  export AUTOPILOT_CODEX_CMD="claude -p --output-format=stream-json"
+  [ "$(agent_filter_for cross)" = "agent_pretty" ]
+  export AUTOPILOT_CODEX_CMD="/opt/homebrew/bin/claude -p"
+  [ "$(agent_filter_for cross)" = "agent_pretty" ]
+  export AUTOPILOT_CODEX_CMD="codex exec --json --full-auto"
+  [ "$(agent_filter_for cross)" = "codex_pretty" ]
+}
+
+@test "cross under AUTOPILOT_AGENT=codex: config_load yields a claude cross pass end-to-end" {
+  TMP="$(mktemp -d)"
+  mkdir -p "$TMP/stub"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/stub/claude"
+  chmod +x "$TMP/stub/claude"
+  run bash -c "PATH='$TMP/stub':\$PATH; cd '$TMP'
+    source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/agent.sh'
+    export AUTOPILOT_AGENT=codex; config_load
+    [ \"\$(agent_filter_for cross)\" = agent_pretty ] && codex_available && echo inverted-ok"
+  rm -rf "$TMP"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *inverted-ok* ]]
+}
+
 @test "codex_available false when AUTOPILOT_CODEX_CMD empty" {
   export AUTOPILOT_CODEX_CMD=""
   run codex_available
@@ -233,4 +272,26 @@ EOF
   [[ "$out" == *"→"* ]]
   [[ "$out" == *"git diff"* ]]
   [[ "$out" == *"[done]"* ]]
+}
+
+@test "phase_session_id extracts the first session id from a stream-json log" {
+  TMP=$(mktemp -d)
+  printf '%s\n' \
+    '{"type":"system","session_id":"9c3bcfa3-1111-2222-3333-444455556666","model":"claude-opus-5"}' \
+    '{"type":"assistant","session_id":"9c3bcfa3-1111-2222-3333-444455556666"}' \
+    > "$TMP/04-implement.log"
+  run phase_session_id "$TMP/04-implement.log"
+  [ "$status" -eq 0 ]
+  [ "$output" = "9c3bcfa3-1111-2222-3333-444455556666" ]
+  rm -rf "$TMP"
+}
+
+@test "phase_session_id fails on missing log or log without an id" {
+  TMP=$(mktemp -d)
+  run phase_session_id "$TMP/nope.log"
+  [ "$status" -ne 0 ]
+  echo '{"type":"result","total_cost_usd":0.1}' > "$TMP/x.log"
+  run phase_session_id "$TMP/x.log"
+  [ "$status" -ne 0 ]
+  rm -rf "$TMP"
 }

@@ -1,21 +1,38 @@
 #!/usr/bin/env bash
 # Agent invocation wrapper. Requires: $WT, $AUTOPILOT_AGENT_CMD, lib/ui.sh sourced.
 
-# Agent profiles: resolve a command + output filter by profile name. This is the
-# bash-3.2-safe seam the README's reserved AUTOPILOT_AGENT=claude|codex|aider work
-# will grow into (no associative arrays). Today: "primary" (Claude) and "cross" (Codex).
+# Agent profiles: resolve a command + output filter by profile name — the
+# bash-3.2-safe AUTOPILOT_AGENT seam (no associative arrays). primary/review/
+# master follow AUTOPILOT_AGENT (claude|codex, see config.sh); "cross" is the
+# independent second model, which INVERTS: codex under a claude primary,
+# claude under a codex primary (AUTOPILOT_CODEX_CMD holds it either way —
+# the variable name is historical).
 agent_cmd_for() {
   case "$1" in
     cross)  printf '%s' "$AUTOPILOT_CODEX_CMD" ;;
     review) printf '%s' "$AUTOPILOT_AGENT_CMD_REVIEW" ;; # cheaper model for the 05x loop
+    master) printf '%s' "$AUTOPILOT_AGENT_CMD_MASTER" ;; # --managed conductor session (00-master)
     *)      printf '%s' "$AUTOPILOT_AGENT_CMD" ;;
   esac
 }
 
 agent_filter_for() {
   case "$1" in
-    cross) printf 'codex_pretty' ;; # Codex --json JSONL → human-readable
-    *)     printf 'agent_pretty' ;; # Claude stream-json → human-readable
+    cross)
+      # The cross command's SHAPE picks the filter, not the profile: under a
+      # codex primary the cross seam is claude (stream-json), and a user can
+      # point AUTOPILOT_CODEX_CMD at either CLI. Cheap detection: first word.
+      case "${AUTOPILOT_CODEX_CMD%% *}" in
+        claude|*/claude) printf 'agent_pretty' ;; # Claude stream-json → human-readable
+        *)               printf 'codex_pretty' ;; # Codex --json JSONL → human-readable
+      esac
+      ;;
+    *)
+      case "${AUTOPILOT_AGENT:-claude}" in
+        codex) printf 'codex_pretty' ;;
+        *)     printf 'agent_pretty' ;;
+      esac
+      ;;
   esac
 }
 
@@ -129,12 +146,28 @@ render_prompt() {
   sed -E 's/\{\{([A-Z_][A-Z0-9_]*)\}\}/\$\{\1\}/g' "$tmpl" | envsubst > "$out"
 }
 
-# run_phase <phase_name> [<profile>]
+# phase_session_id <logfile> — the claude session id recorded in a phase's
+# stream-json log (first event carries it). Empty output + rc 1 when the log
+# is missing or holds no id — callers treat that as "cannot resume".
+phase_session_id() {
+  local logf="$1" sid
+  [[ -f "$logf" ]] || return 1
+  sid=$(grep -m1 -o '"session_id":"[a-f0-9-]*"' "$logf" 2>/dev/null | cut -d'"' -f4) || sid=""
+  [[ -n "$sid" ]] || return 1
+  printf '%s\n' "$sid"
+}
+
+# run_phase <phase_name> [<profile>] [<resume_session_id>]
+# With a resume id, the agent command gets `--resume <id>` appended: the phase
+# continues that session (warm context) instead of starting cold. Only valid
+# for claude-shaped commands; callers gate on phase_session_id succeeding.
 run_phase() {
   local name="$1"
   local profile="${2:-primary}"
+  local resume="${3:-}"
   local cmd filter
   cmd="$(agent_cmd_for "$profile")"
+  [[ -n "$resume" ]] && cmd="$cmd --resume $resume"
   filter="$(agent_filter_for "$profile")"
   local repo_root="${AUTOPILOT_ROOT}"
   local tmpl="${repo_root}/prompts/${name}.md"
@@ -143,6 +176,12 @@ run_phase() {
 
   mkdir -p "${WT}/.autopilot/prompts" "${WT}/.autopilot/logs"
   render_prompt "$tmpl" "$rendered" || return 1
+  # Master note (`autopilot step --note`, lib/verbs.sh): appended after the
+  # render so every phase inherits it without touching the templates.
+  # Unset/empty leaves the rendering byte-identical.
+  if [[ -n "${MASTER_NOTE:-}" ]]; then
+    printf '\n## Note from the master\n\n%s\n' "$MASTER_NOTE" >> "$rendered"
+  fi
 
   log_info "Phase ${name} → ${cmd%% *}"
   set_term_title "${TICKET:-autopilot} · ${name}"

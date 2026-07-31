@@ -30,14 +30,24 @@ source "$AUTOPILOT_ROOT/lib/agent.sh"
 source "$AUTOPILOT_ROOT/lib/checkpoint.sh"
 # shellcheck source=../lib/review.sh
 source "$AUTOPILOT_ROOT/lib/review.sh"
+# shellcheck source=../lib/verify.sh
+source "$AUTOPILOT_ROOT/lib/verify.sh"
+# shellcheck source=../lib/metrics.sh
+source "$AUTOPILOT_ROOT/lib/metrics.sh"
 # shellcheck source=../lib/phase01.sh
 source "$AUTOPILOT_ROOT/lib/phase01.sh"
 # shellcheck source=../lib/phase06.sh
 source "$AUTOPILOT_ROOT/lib/phase06.sh"
+# shellcheck source=../lib/steps.sh
+source "$AUTOPILOT_ROOT/lib/steps.sh"
+# shellcheck source=../lib/reports.sh
+source "$AUTOPILOT_ROOT/lib/reports.sh"
+# shellcheck source=../lib/verbs.sh
+source "$AUTOPILOT_ROOT/lib/verbs.sh"
 
 usage() {
   cat <<EOF
-Usage: autopilot [--interactive | --full] <linear-url-or-id | plan-file.md>
+Usage: autopilot [--interactive | --full] [--verify | --verify=full] [--managed] <linear-url-or-id | plan-file.md>
 
 Runs the ralph-loop from worktree creation through merge. Resumable: re-run to
 continue from the last completed phase.
@@ -56,27 +66,72 @@ Modes:
                             is already yours — but keeps the post-review one.)
   --full                    No checkpoints. Auto-approves plan; takes
                             AUTOPILOT_DEFAULT_ACTION (default 'pr') after review.
+  --verify                  Light verify (default). After review: compose+harden
+                            a test plan, merge the branch into LOCAL main
+                            (guarded, WIP-safe, serialized across instances),
+                            health-check your /dev-setup env, and run
+                            agent-browser / API scenarios through the plan.
+                            Skips AUTOPILOT_VERIFY_CMD on the merged main.
+                            Needs AUTOPILOT_HEALTHCHECK + APP_URL.
+  --verify=full             Light plus the AUTOPILOT_VERIFY_CMD gate on the
+                            merged main (typecheck/lint/test) before the env
+                            health-check + browser run; a failing gate rolls the
+                            merge back. In full RUN mode both flavors assume the
+                            env is already running (no reload prompt).
+  --managed                 Managed mode: create the worktree, then hand the run
+                            to ONE headless master session that drives every
+                            phase through the verbs below (status → step →
+                            report). Composes with --full/--verify — the
+                            master's steps inherit them. Exit codes: 0 only when
+                            the run reaches phase 'merged'; 3 when the master
+                            session ends anywhere short of it (escalated,
+                            stalled, out of turns); otherwise the master
+                            process's own nonzero rc. The decision trail lives
+                            in <worktree>/.autopilot/reports.jsonl.
 
 Env vars (see .autopilotrc.example):
   AUTOPILOT_MODE            interactive | full (overridden by CLI flag)
   AUTOPILOT_DEFAULT_ACTION  merge | pr | preview | hold (full mode only; default pr)
   AUTOPILOT_WORKTREE_BASE   Default: \$HOME/wt
+  AUTOPILOT_AGENT           claude | codex — CLI that runs the phases (default claude)
   AUTOPILOT_AGENT_CMD       Default: claude -p ...
   AUTOPILOT_MODEL           Default: claude-opus-4-8
+  AUTOPILOT_MASTER_MODEL    --managed master's model (default: AUTOPILOT_MODEL_REVIEW)
   AUTOPILOT_VERIFY_CMD      Default: make check test
   AUTOPILOT_SETUP_CMD       Default: (none)
   AUTOPILOT_SYMLINKS        Newline-separated paths to symlink from source repo
 
 Prerequisite: the agent referenced by AUTOPILOT_AGENT_CMD must have a Linear
 MCP server installed and authenticated.
+
+Verbs (managed-master control surface — see lib/verbs.sh):
+  autopilot step <phase> [--ticket X] [--note "…"]   run exactly one phase
+  autopilot status [--ticket X]                      run state, compact JSON
+  autopilot report <phase> [--ticket X]              last report line of a phase
+  autopilot next [--ticket X]                        next phase name
 EOF
 }
 
+# Managed-master verbs: hand off BEFORE the flag loop and exit — a verb must
+# never fall through to the classic pipeline below.
+case "${1:-}" in
+  step|status|report|next)
+    verb_main "$@"
+    exit $?
+    ;;
+esac
+
 MODE_OVERRIDE=""
+VERIFY_FLAG=""
+MANAGED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full)        MODE_OVERRIDE="full"; shift ;;
     --interactive) MODE_OVERRIDE="interactive"; shift ;;
+    --managed)     MANAGED=1; shift ;;
+    --verify)       VERIFY_FLAG="light"; shift ;;
+    --verify=light) VERIFY_FLAG="light"; shift ;;
+    --verify=full)  VERIFY_FLAG="full"; shift ;;
     -h|--help)     usage; exit 0 ;;
     --) shift; break ;;
     -*) log_err "Unknown flag: $1"; usage; exit 2 ;;
@@ -89,16 +144,26 @@ INPUT="$1"
 [[ -n "$MODE_OVERRIDE" ]] && AUTOPILOT_MODE="$MODE_OVERRIDE"
 : "${AUTOPILOT_MODE:=interactive}"
 : "${AUTOPILOT_DEFAULT_ACTION:=pr}"
+[[ -n "$VERIFY_FLAG" ]] && AUTOPILOT_VERIFY="$VERIFY_FLAG"
 export AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION
 log_info "Mode: $AUTOPILOT_MODE"
 
-# Resolve the repo root from wherever we're invoked. `git rev-parse` handles
-# subdirectories and linked worktrees (where .git is a file, not a directory) —
-# an `-d .git` test would reject both. CWD is kept separately so a relative plan
-# path resolves against the caller's directory, not the repo root.
-CWD="$(pwd)"
-SOURCE_REPO="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || true)"
-[[ -n "$SOURCE_REPO" ]] || { log_err "Run from inside a git repo (cwd: $CWD)"; exit 1; }
+# --verify works in both modes. Light (default) never touches the source repo's
+# git state — it tests whatever the dev env is serving. Full merges into local
+# main first; in full RUN mode there's no human to reload the env, so it assumes
+# the env is already up (and hot-reloads) — warn about that expectation up front.
+if verify_enabled; then
+  if verify_full; then
+    [[ "$AUTOPILOT_MODE" == "full" ]] \
+      && log_warn "--verify=full in full mode: your /dev-setup env must already be running and serving local main (no reload prompt). It will still merge into local main and health-check before the browser run."
+  else
+    log_info "Light verify: test plan → guarded merge into local main → agent-browser/API run. AUTOPILOT_VERIFY_CMD is skipped (--verify=full adds it)."
+  fi
+fi
+
+# Resolve CWD + SOURCE_REPO (primary checkout) from wherever we're invoked —
+# shared with the verb layer; see source_repo_resolve in lib/config.sh.
+source_repo_resolve || exit 1
 
 config_load
 
@@ -130,119 +195,79 @@ export TICKET SLUG PROJECT WT TICKET_LC
 state_write_last_wt "$WT"
 
 set_term_title "$TICKET"
-trap 'set_term_title "$TICKET · done"' EXIT
+# On any exit (success, failure, or interrupt) record run metrics — best-effort.
+trap 'restart_ready "$SOURCE_REPO"; verify_lock_release_if_held; set_term_title "$TICKET · done"; metrics_emit "$WT"' EXIT
 # A Ctrl-C (or kill) must abort the run WITHOUT advancing state. Without this,
 # the agent CLI catches SIGINT and exits 0, which would otherwise look like a
 # successful phase and get marked done — silently skipping real work on resume.
-trap 'log_err "Interrupted — stopping. State not advanced; re-run to resume this phase."; exit 130' INT TERM
+trap 'verify_lock_release_if_held; log_err "Interrupted — stopping. State not advanced; re-run to resume this phase."; exit 130' INT TERM
 
 DATE=$(date -u +%F)
 export DATE
 
-if [[ "$PLAN_MODE" -eq 1 ]]; then
-  # Plan-file mode: create+seed the worktree, then jump straight to implement.
-  # The supplied plan is pre-approved, so there is no plan checkpoint.
-  if need plan_approved; then
-    plan_setup_worktree "$PLAN_SRC" "$SOURCE_REPO"
-    mark_phase plan_approved
+if [[ "$MANAGED" -eq 1 ]]; then
+  # Managed mode: worktree first — the verbs need a run dir to resolve and the
+  # master's own log/prompt live under $WT/.autopilot — then ONE headless master
+  # session (prompts/00-master.md) drives the rest via `autopilot step|status|
+  # report|next`. The EXIT/INT traps above stay in force: metrics_emit records
+  # the managed run, and the verify-lock/broadcast backstops cover a master
+  # killed mid-08. SOURCE_REPO is exported for the prompt render (envsubst).
+  export SOURCE_REPO
+  if [[ "$PLAN_MODE" -eq 1 ]]; then
+    step_plan_setup
+  else
+    step_worktree
+  fi
+  [[ "$AUTOPILOT_MODE" == "full" ]] \
+    || log_warn "--managed in interactive mode: the 03/07 checkpoints must reach a live tty; for headless runs use --full."
+  # Permit but flag: the master command derivation drops the claude-only
+  # BASH_*_TIMEOUT_MS prefix and --max-turns backstop under codex.
+  [[ "${AUTOPILOT_AGENT:-claude}" != "codex" ]] \
+    || log_warn "managed mode on codex is experimental — Bash timeout guardrails are Claude-specific"
+  log_info "Managed mode: launching the master session (log: $WT/.autopilot/logs/00-master.log)"
+  # No automatic retry: a nonzero master is blocked/escalated — surface it.
+  run_phase 00-master master || {
+    MASTER_RC=$?
+    log_err "Master exited ${MASTER_RC} — run blocked or escalated. Decision trail: $WT/.autopilot/reports.jsonl; master log: $WT/.autopilot/logs/00-master.log. Resume with the same command, or drive the classic loop: autopilot $INPUT"
+    exit "$MASTER_RC"
+  }
+  # The master cannot control its own exit code (claude -p exits 0 whenever the
+  # session completes — including escalations, stalls, and max-turns cutoffs),
+  # so rc 0 is NOT success. The state machine is: only phase 'merged' is.
+  if [[ "$(state_phase)" != "merged" ]]; then
+    log_err "Master ended without reaching merged (phase: $(state_phase)) — escalated or stalled. See $WT/.autopilot/reports.jsonl and $WT/.autopilot/logs/00-master.log (the master's final message is its diagnosis). Resume with the same command, or drive the classic loop: autopilot $INPUT"
+    exit 3
   fi
 else
-  if need worktree_done; then
-    phase01_worktree "$INPUT" "$SOURCE_REPO"
-    mark_phase worktree_done
-  fi
-
-  if need research_done; then
-    run_phase 02-research || { log_err "research phase failed — stopping."; exit 1; }
-    mark_phase research_done
-  fi
-
-  if need plan_done; then
-    run_phase 03-plan || { log_err "plan phase failed — stopping."; exit 1; }
-    mark_phase plan_done
-  fi
-
-  if need plan_approved; then
-    PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
-    export PLAN_PATH
-    checkpoint_plan "$WT/$PLAN_PATH"
-    mark_phase plan_approved
-  fi
-fi
-
-if need implement_done; then
-  PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
-  export PLAN_PATH
-  export VERIFY_CMD="$AUTOPILOT_VERIFY_CMD"
-  run_phase 04-implement || { log_err "implement phase failed — stopping."; exit 1; }
-  # Guard: implement must produce real work. If it exits 0 but leaves zero commits
-  # over the base (e.g. the agent was interrupted and the CLI exited cleanly), do
-  # NOT mark it done — otherwise resume skips ahead and review runs an empty diff.
-  impl_base=$(base_ref "$WT")
-  impl_commits=$(git -C "$WT" rev-list --count "${impl_base}..HEAD" 2>/dev/null || echo 0)
-  if [[ "$impl_commits" -lt 1 ]]; then
-    log_err "implement finished with 0 commits over ${impl_base} — likely interrupted or incomplete. Not advancing; re-run to retry."
-    exit 1
-  fi
-  mark_phase implement_done
-fi
-
-# Review cycles (default 1, configurable up to 3 via AUTOPILOT_REVIEW_CYCLES).
-# Each cycle's finder pass is reviewer + adversary + codex → fixer; the loop also
-# stops early once a cycle converges (finders leave nothing open → fixer skipped).
-for ((n = 1; n <= AUTOPILOT_REVIEW_CYCLES; n++)); do
-  marker="review_cycle_${n}_done"
-  if need "$marker"; then
-    rc=0
-    run_review_cycle "$n" || rc=$?
-    if [[ "$rc" -eq "$REVIEW_CONVERGED" ]]; then
-      log_ok "Review converged at cycle $n — skipping remaining cycles."
-      mark_phase review_cycle_3_done   # advance past all cycle markers; resume-safe
-      break
-    elif [[ "$rc" -ne 0 ]]; then
-      log_err "review cycle $n failed — stopping."
-      exit 1
-    fi
-    mark_phase "$marker"
-  fi
-done
-
-# Visual verification (UI tasks): after code review converges, before the human
-# checkpoint. The prompt self-gates (skips non-UI work in `auto`); unmet criteria
-# become open items the fixer addresses, then we re-verify (bounded). A phase error
-# is advisory — it warns and continues to the checkpoint rather than aborting a
-# successful implement+review.
-if need visual_verify_done; then
-  if visual_enabled; then
-    VISUAL_MODE="$AUTOPILOT_VISUAL"
-    APP_CMD="$AUTOPILOT_APP_CMD"
-    BASE_SHA=$(git -C "$WT" merge-base "$(base_ref "$WT")" HEAD)
-    HEAD_SHA=$(git -C "$WT" rev-parse HEAD)
-    export VISUAL_MODE APP_CMD BASE_SHA HEAD_SHA
-    for v in 1 2; do
-      log_info "Visual verification pass ${v}/2"
-      run_phase 07-visual-verify review || { log_warn "visual-verify phase errored; continuing."; break; }
-      [[ "$(feedback_open_count "$WT/.autopilot/feedback.json")" -eq 0 ]] && break
-      run_phase 05c-fixer review || { log_err "visual fix phase failed — stopping."; exit 1; }
-    done
+  # The classic pipeline: a flat sequence of step_* calls (lib/steps.sh). Each
+  # step carries its own `need <marker>` gate and `mark_phase <marker>`, so
+  # resuming re-runs only the first unfinished phase.
+  if [[ "$PLAN_MODE" -eq 1 ]]; then
+    step_plan_setup
   else
-    log_info "Visual verification disabled (AUTOPILOT_VISUAL=off)."
+    step_worktree
+    step_research
+    step_plan
+    step_plan_approved
   fi
-  mark_phase visual_verify_done
-fi
 
-if need review_approved; then
-  branch=$(jq -r .branch "$WT/.autopilot/state.json")
-  commits=$(git -C "$WT" rev-list --count "$(base_ref "$WT")..HEAD")
-  checkpoint_review "$branch" "$commits"
-  mark_phase review_approved
-fi
+  step_implement
+  step_commit_review
+  step_review_cycles
+  step_visual_verify
+  step_review_approved
 
-if need merged; then
-  PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
-  export PLAN_PATH
-  phase06_merge_or_pr || { log_err "merge/pr phase failed — stopping."; exit 1; }
-  mark_phase merged
+  # --verify pipeline (opt-in; interactive or full): compose+harden a test plan,
+  # merge into LOCAL main (guarded), health-check the attached dev env, drive
+  # agent-browser through the plan — then fall through to the PR step. See
+  # docs/plans/2026-07-27-*.
+  if verify_enabled; then
+    step_test_plan
+    step_local_merge
+    step_env_verify
+  fi
+
+  step_merged
 fi
 
 TOTAL_COST=$(state_total_cost)
