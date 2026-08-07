@@ -385,3 +385,21 @@ _git_init_on() {
 @test "unset AUTOPILOT_CODEX_CMD still derives its per-agent default" {
   ( unset AUTOPILOT_CODEX_CMD; config_load; [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json --full-auto" ] )
 }
+
+@test "caller env beats a plain assignment in .autopilotrc (precedence contract)" {
+  # An rc is a project default, not an override of an explicit VAR=x invocation.
+  cat > .autopilotrc <<'RC'
+AUTOPILOT_AGENT=codex
+AUTOPILOT_MODEL="claude-opus-5"
+AUTOPILOT_VERIFY_CMD="from-rc"
+RC
+  run bash -c "cd '$TMP'
+    export AUTOPILOT_AGENT=claude AUTOPILOT_MODEL=claude-fable-5
+    source '$LIB_DIR/config.sh'
+    config_load
+    echo \"agent=\$AUTOPILOT_AGENT model=\$AUTOPILOT_MODEL verify=\$AUTOPILOT_VERIFY_CMD\""
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"agent=claude"* ]]         # caller wins
+  [[ "$output" == *"model=claude-fable-5"* ]] # caller wins
+  [[ "$output" == *"verify=from-rc"* ]]       # untouched rc setting survives
+}

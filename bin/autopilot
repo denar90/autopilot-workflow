@@ -167,6 +167,14 @@ source_repo_resolve || exit 1
 
 config_load
 
+# CLI flags outrank everything, including an rc's plain assignments. They are
+# applied before config_load too (the banner above needs them), but a
+# `.autopilotrc` that plainly assigns AUTOPILOT_MODE/AUTOPILOT_VERIFY would
+# clobber them during the rc source — so re-assert them here.
+[[ -n "$MODE_OVERRIDE" ]] && AUTOPILOT_MODE="$MODE_OVERRIDE"
+[[ -n "$VERIFY_FLAG" ]] && AUTOPILOT_VERIFY="$VERIFY_FLAG"
+export AUTOPILOT_MODE AUTOPILOT_VERIFY
+
 # Two input forms: a Linear URL/ID (full pipeline) or a plan file (skip the
 # Linear fetch, research, and plan phases). See is_plan_input in lib/plan.sh.
 PLAN_MODE=0

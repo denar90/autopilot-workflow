@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # Config loader. Precedence: caller env > .autopilotrc > defaults.
 
+# Captured at SOURCE time — before any flag parsing or default assignment — so
+# it holds only what the caller actually exported (`AUTOPILOT_MODEL=x autopilot …`
+# or a shell export). config_load re-applies it after sourcing .autopilotrc:
+# without this, an rc using plain assignments (`AUTOPILOT_AGENT=codex`) silently
+# beats the caller, inverting the precedence this file's header promises.
+# `export -p` quotes values safely for the eval. Its bash form is `declare -x
+# NAME=…`, which MUST be rewritten to `export NAME=…`: `declare` inside a
+# function creates a FUNCTION-LOCAL variable, so eval'ing it in config_load
+# would restore the value only until the function returns.
+_AUTOPILOT_CALLER_ENV="$(export -p 2>/dev/null \
+  | grep -E '^(declare -x |export )(AUTOPILOT_|LINEAR_)' \
+  | sed 's/^declare -x /export /' || true)"
+
 # _codex_model_resolve <model> — the model name a codex-agent command should
 # use. The claude-* defaults (wrong CLI) and empty resolve to
 # AUTOPILOT_CODEX_MODEL — itself empty by default, in which case the caller
@@ -107,6 +120,11 @@ config_load() {
   if [[ -f "$rc" ]]; then
     # shellcheck disable=SC1090,SC1091
     source "$rc"
+    # Restore the caller's own env over the rc: an rc is a project default, not
+    # an override of an explicit `VAR=x autopilot …`. Only vars the caller
+    # exported are in the snapshot, so rc settings the caller didn't mention
+    # survive untouched.
+    [[ -n "${_AUTOPILOT_CALLER_ENV:-}" ]] && eval "$_AUTOPILOT_CALLER_ENV"
   fi
 
   # Validate the agent seam like AUTOPILOT_REVIEW_MODE: garbage → claude.
