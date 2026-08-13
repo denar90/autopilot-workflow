@@ -9,7 +9,9 @@ Verify cwd is `{{WT}}`. If not, exit with error.
    - If a verification fails, debug and fix before moving on.
    - Commit with the message specified in the plan.
    - Update the plan file: replace the task's heading with `## Task N: <name> [DONE]`.
-4. After all tasks: run `{{VERIFY_CMD}}`. It must pass.
+4. After all tasks: verify. If `{{VERIFY_CMD}}` is non-empty, run exactly that.
+   Otherwise **derive the check from this repo** (see "Choosing the check" below)
+   and run it. It must pass.
 5. Choose the review path for this change and record it in `.autopilot/state.json`
    (merge, don't overwrite: `jq '.review = {mode: "...", reason: "..."}' … > tmp && mv`):
    - `"inline"` — the change is small and self-contained, your context is still
@@ -24,6 +26,31 @@ Commit discipline: commit only source/test/config files the plan calls for.
 Do NOT create or commit documentation (README, docs/, changelogs, summary .md
 files) unless the ticket or plan explicitly asks for it, and never commit
 anything under `.autopilot/` (it is git-excluded — do not force-add it).
+
+## Choosing the check
+
+When no command is pinned, find the project's own, in this order — stop at the
+first that answers clearly: agent docs (`CLAUDE.md`, `AGENTS.md`), then
+`README`/`CONTRIBUTING`, then manifests (`package.json` scripts, `Makefile`,
+`justfile`, `Cargo.toml`, `pyproject.toml`, `mix.exs`).
+
+Pick the **narrowest check that covers your diff** — typecheck + lint + unit or
+affected tests for the packages you touched. Do NOT run repo-wide end-to-end,
+browser, or integration suites: they are slow, flaky, mostly unrelated to your
+change, and CI is where they belong. If the repo only offers an everything
+target, prefer its scoped sub-scripts (`test:unit`, `check:affected`, a
+`--filter`/`-w` on the touched workspace) over the aggregate.
+
+State the command you chose and why in one line before running it.
+
+## Failures you did not cause
+
+Fix only what your diff broke. If a failure looks unrelated to your change,
+prove it: re-run that same check against the base commit (`git stash` your work
+or check out `{{BASE_SHA}}` in a scratch worktree). If it fails there too, it is
+**pre-existing** — record it in `.autopilot/feedback.json` as an item with
+`status: "pre-existing"` plus the evidence (command, base SHA, failing test
+name), and move on. Never "stabilize" unrelated tests by widening timeouts.
 
 Resume rules: if you see `[DONE]` markers from a prior run, skip those tasks but still read their files.
 

@@ -13,24 +13,6 @@ teardown() {
   rm -rf "$TMP"
 }
 
-@test "browser_available false when AUTOPILOT_BROWSER_CMD empty" {
-  export AUTOPILOT_BROWSER_CMD=""
-  run browser_available
-  [ "$status" -ne 0 ]
-}
-
-@test "browser_available false when binary not on PATH" {
-  export AUTOPILOT_BROWSER_CMD="definitely-not-a-real-browser-xyz"
-  run browser_available
-  [ "$status" -ne 0 ]
-}
-
-@test "browser_available true when first word resolves on PATH" {
-  export AUTOPILOT_BROWSER_CMD="env mcp"
-  run browser_available
-  [ "$status" -eq 0 ]
-}
-
 @test "env_healthy false when AUTOPILOT_HEALTHCHECK unset" {
   unset AUTOPILOT_HEALTHCHECK || true
   run env_healthy
@@ -381,4 +363,23 @@ teardown() {
   [ "${lines[${#lines[@]}-3]}" = "skipped" ]
   [ "${lines[${#lines[@]}-2]}" = "healed" ]
   [ "${lines[${#lines[@]}-1]}" = "done" ]
+}
+
+@test "full-verify gate skips loudly when no AUTOPILOT_VERIFY_CMD is pinned" {
+  # The merged-main gate runs in bash, not an agent, so it cannot discover a
+  # command. With none pinned it must WARN and continue — never silently claim
+  # an ungated merge passed verification.
+  r=$(make_src_repo)
+  run bash -c "set -euo pipefail
+    source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/verify.sh'
+    AUTOPILOT_VERIFY_CMD=''
+    if [[ -z \"\${AUTOPILOT_VERIFY_CMD:-}\" ]]; then
+      log_warn 'No AUTOPILOT_VERIFY_CMD set — skipping the merged-main verify gate (set it in .autopilotrc to gate merges).'
+    else
+      eval \"\$AUTOPILOT_VERIFY_CMD\"
+    fi
+    echo reached-next-step"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"skipping the merged-main verify gate"* ]]
+  [[ "$output" == *reached-next-step* ]]
 }

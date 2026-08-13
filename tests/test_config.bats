@@ -16,7 +16,9 @@ teardown() {
   config_load
   [ "${AUTOPILOT_WORKTREE_BASE}" = "$HOME/wt" ]
   [ -n "${AUTOPILOT_AGENT_CMD}" ]
-  [ -n "${AUTOPILOT_VERIFY_CMD}" ]
+  # Empty by design: each phase derives the check from the repo (docs/manifests),
+  # scoped to the diff. Setting it pins one command instead.
+  [ -z "${AUTOPILOT_VERIFY_CMD}" ]
   [ "${AUTOPILOT_MODE}" = "interactive" ]
   [ "${AUTOPILOT_DEFAULT_ACTION}" = "pr" ]
 }

@@ -26,7 +26,11 @@ Diff under review: `{{BASE_SHA}}..{{HEAD_SHA}}` in `{{WT}}`.
    you dismissed more findings than you fixed, this task outgrew inline review:
    merge `{"escalate": true}` into `.autopilot/state.json` `.review` (keep the
    existing keys) and exit 0 — the phased pipeline takes over. Do NOT grind on.
-6. Run `{{VERIFY_CMD}}`; it must still pass. Leave zero `"open"` items in
+6. Verify: run `{{VERIFY_CMD}}` if non-empty, else derive the narrowest check
+   covering the diff from the repo's docs/manifests (never repo-wide e2e —
+   that's CI's). Failures unrelated to this diff: prove them pre-existing at
+   `{{BASE_SHA}}` and record them as `status: "pre-existing"` rather than
+   fixing. It must still pass. Leave zero `"open"` items in
    feedback.json (everything fixed, dismissed-with-reason, or escalated).
 
 Commit discipline: fix commits contain code/tests only — no new documentation
