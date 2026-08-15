@@ -22,16 +22,32 @@ metrics_build_record() {
   [[ -f "$sf" ]] || return 1
   [[ -f "$ff" ]] || ff=/dev/null
 
-  # Per-phase cost/turns/duration from each log's final result event.
-  local per_phase logf name line
+  # Per-phase cost/turns/duration: Claude's final result event, or (codex) the
+  # summed turn.completed token usage priced by _codex_log_cost.
+  local per_phase logf name line cost
   per_phase=$(
     for logf in "$wt"/.autopilot/logs/*.log; do
       [[ -e "$logf" ]] || continue
       name=$(basename "$logf" .log)
       line=$(grep '"type":"result"' "$logf" 2>/dev/null | tail -n1)
-      [[ -n "$line" ]] || continue
-      printf '%s\n' "$line" | jq -c --arg n "$name" \
-        '{($n): {cost: (.total_cost_usd // 0), turns: (.num_turns // 0), duration_ms: (.duration_ms // 0)}}' 2>/dev/null
+      if [[ -n "$line" ]]; then
+        # Claude: the result event carries dollars, turns and duration.
+        printf '%s\n' "$line" | jq -c --arg n "$name" \
+          '{($n): {cost: (.total_cost_usd // 0), turns: (.num_turns // 0), duration_ms: (.duration_ms // 0)}}' 2>/dev/null
+        continue
+      fi
+      # Codex: no result event and no dollars — turn.completed carries token
+      # usage, priced by the same helper state_add_cost uses (needs
+      # AUTOPILOT_CODEX_PRICE_IN/_OUT; without them the phase is $0, not absent,
+      # so an all-codex run still reports its turns instead of an empty object).
+      grep -q '"type":"turn.completed"' "$logf" 2>/dev/null || continue
+      cost=$(_codex_log_cost "$logf" 2>/dev/null) || cost=0
+      grep '"type":"turn.completed"' "$logf" 2>/dev/null \
+        | jq -s -c --arg n "$name" --argjson cost "${cost:-0}" \
+            '{($n): {cost: $cost,
+                     turns: length,
+                     input_tokens:  (map(.usage.input_tokens  // 0) | add // 0),
+                     output_tokens: (map(.usage.output_tokens // 0) | add // 0)}}' 2>/dev/null
     done | jq -s 'add // {}' 2>/dev/null
   )
   [[ -n "$per_phase" ]] || per_phase="{}"
