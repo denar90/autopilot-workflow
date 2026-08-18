@@ -27,11 +27,17 @@ setup() {
   export AUTOPILOT_VERIFY=off
   export AUTOPILOT_REVIEW_CYCLES=2
   unset MASTER_NOTE
+  LEASE_TEST_PID=""
   # One string that re-sources everything inside `bash -c` fixtures.
   SRCS="source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/phases.sh'; source '$LIB_DIR/state.sh'; source '$LIB_DIR/agent.sh'; source '$LIB_DIR/checkpoint.sh'; source '$LIB_DIR/review.sh'; source '$LIB_DIR/verify.sh'; source '$LIB_DIR/reports.sh'; source '$LIB_DIR/steps.sh'; source '$LIB_DIR/verbs.sh'"
 }
 
 teardown() {
+  if [[ -n "${LEASE_TEST_PID:-}" ]] && kill -0 "$LEASE_TEST_PID" 2>/dev/null; then
+    kill "$LEASE_TEST_PID" 2>/dev/null || true
+    wait "$LEASE_TEST_PID" 2>/dev/null || true
+  fi
+  managed_runtime_stop_all "$WT" >/dev/null 2>&1 || true
   rm -rf "$TMP"
 }
 
@@ -106,6 +112,116 @@ seed_state() {
   run --separate-stderr verb_step 07a-test-plan
   [ "$status" -eq 3 ]
   [ "$output" = '{"error":"verify disabled","phase":"07a-test-plan","verify":"off"}' ]
+}
+
+@test "managed step lease rejects overlap and status exposes the live child" {
+  seed_state worktree_done
+  bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' AUTOPILOT_VERIFY=off AUTOPILOT_REVIEW_CYCLES=2
+    step_research() { sleep 30; mark_phase research_done; }
+    verb_step 02-research > '$TMP/first-report.json' 2> '$TMP/first-step.err'
+  " &
+  LEASE_TEST_PID=$!
+
+  i=0
+  while { [[ ! -f "$WT/.autopilot/step.lock/owner.json" ]] \
+           || ! jq -e '.child_pid != null' "$WT/.autopilot/step.lock/owner.json" >/dev/null 2>&1; } \
+        && [[ "$i" -lt 100 ]]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -f "$WT/.autopilot/step.lock/owner.json" ]
+  child=$(jq -r .child_pid "$WT/.autopilot/step.lock/owner.json")
+  kill -0 "$child"
+
+  run --separate-stderr verb_status
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r .in_flight.phase)" = "02-research" ]
+  [ "$(echo "$output" | jq -r .in_flight.child_pid)" = "$child" ]
+
+  step_research() { mark_phase research_done; }
+  run --separate-stderr verb_step 02-research
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "step already running" ]
+  [ "$(echo "$output" | jq -r .in_flight.child_pid)" = "$child" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "worktree_done" ]
+
+  step_lease_stop "$WT"
+  wait "$LEASE_TEST_PID" 2>/dev/null || true
+  LEASE_TEST_PID=""
+  ! kill -0 "$child" 2>/dev/null
+  ! step_lease_status_json "$WT" >/dev/null
+}
+
+@test "managed step lease reclaims a dead owner before running" {
+  seed_state worktree_done
+  mkdir -p "$WT/.autopilot/step.lock"
+  jq -nc '{phase:"02-research",pid:999999,start_token:"dead",child_pid:null,
+           child_start_token:null,started_at:"2020-01-01T00:00:00Z"}' \
+    > "$WT/.autopilot/step.lock/owner.json"
+  step_research() { mark_phase research_done; }
+
+  run --separate-stderr verb_step 02-research
+
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r .rc)" = "0" ]
+  [[ "$stderr" == *"Reclaimed stale managed-step lease"* ]]
+  [ ! -d "$WT/.autopilot/step.lock" ]
+}
+
+@test "managed step lease does not reclaim an owner during publication" {
+  seed_state worktree_done
+  mkdir -p "$WT/.autopilot/step.lock"
+  token=$(_managed_runtime_start_token "$$")
+  (
+    sleep 0.1
+    jq -nc --argjson pid "$$" --arg token "$token" \
+      '{phase:"02-research",pid:$pid,start_token:$token,child_pid:null,
+        child_start_token:null,started_at:"now"}' \
+      > "$WT/.autopilot/step.lock/owner.json"
+  ) &
+  writer=$!
+
+  run step_lease_acquire 02-research
+  wait "$writer"
+
+  [ "$status" -eq 3 ]
+  [ -f "$WT/.autopilot/step.lock/owner.json" ]
+  [ "$(jq -r .pid "$WT/.autopilot/step.lock/owner.json")" = "$$" ]
+}
+
+@test "managed session lease rejects a duplicate master" {
+  seed_state worktree_done
+  bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT'
+    managed_session_lease_acquire
+    sleep 30
+  " &
+  LEASE_TEST_PID=$!
+  i=0
+  while [[ ! -f "$WT/.autopilot/master.lock/owner.json" && "$i" -lt 100 ]]; do
+    sleep 0.05; i=$((i + 1))
+  done
+  [ -f "$WT/.autopilot/master.lock/owner.json" ]
+
+  run managed_session_lease_acquire
+  [ "$status" -eq 3 ]
+  kill -0 "$LEASE_TEST_PID"
+
+  kill "$LEASE_TEST_PID"
+  wait "$LEASE_TEST_PID" 2>/dev/null || true
+  LEASE_TEST_PID=""
+}
+
+@test "managed session lease removes its directory when owner publication fails" {
+  seed_state worktree_done
+  _managed_runtime_start_token() { return 1; }
+
+  run managed_session_lease_acquire
+  [ "$status" -eq 1 ]
+  [ ! -d "$WT/.autopilot/master.lock" ]
 }
 
 # --- step execution --------------------------------------------------------------
@@ -211,7 +327,7 @@ seed_state() {
   run --separate-stderr verb_status
   [ "$status" -eq 0 ]
   [ "$(echo "$output" | wc -l | tr -d ' ')" = "1" ]     # compact: one line
-  for k in ticket phase next open_findings total_cost_usd branch worktree verify review_mode_used last_report; do
+  for k in ticket phase next open_findings total_cost_usd branch worktree verify in_flight review_mode_used last_report; do
     echo "$output" | jq -e --arg k "$k" 'has($k)' > /dev/null
   done
   [ "$(echo "$output" | jq -r .ticket)" = "TRA-9" ]
@@ -222,6 +338,7 @@ seed_state() {
   [ "$(echo "$output" | jq -r .branch)" = "feature/tra-9" ]
   [ "$(echo "$output" | jq -r .worktree)" = "$WT" ]
   [ "$(echo "$output" | jq -r .verify)" = "light" ]
+  [ "$(echo "$output" | jq -r '.in_flight | type')" = "null" ]
   [ "$(echo "$output" | jq -r '.review_mode_used | type')" = "null" ]
   [ "$(echo "$output" | jq -r .last_report.phase)" = "04-implement" ]
 }
@@ -305,6 +422,79 @@ EOF
   [ -z "$output" ]
 }
 
+# --- runtime context --------------------------------------------------------------
+
+@test "verb_runtime_context reports the review diff and runnable package scripts without executing them" {
+  git init -q "$WT"
+  git -C "$WT" symbolic-ref HEAD refs/heads/main
+  git -C "$WT" config user.email test@test
+  git -C "$WT" config user.name test
+  mkdir -p "$WT/apps/client/src" "$WT/apps/server/src" "$WT/packages/types"
+  printf '{"name":"root","scripts":{"dev":"pnpm -r dev"}}\n' > "$WT/package.json"
+  printf '{"name":"client","scripts":{"dev":"touch %s/client-started"}}\n' "$TMP" > "$WT/apps/client/package.json"
+  printf '{"name":"server","scripts":{"start":"touch %s/server-started"}}\n' "$TMP" > "$WT/apps/server/package.json"
+  printf '{"name":"types","scripts":{"lint":"true"}}\n' > "$WT/packages/types/package.json"
+  printf 'old\n' > "$WT/apps/client/src/view.js"
+  printf 'server\n' > "$WT/apps/server/src/index.js"
+  git -C "$WT" add .
+  git -C "$WT" commit -q -m base
+  git -C "$WT" checkout -q -b feat
+  printf 'new\n' > "$WT/apps/client/src/view.js"
+  git -C "$WT" commit -q -am ui-change
+
+  run verb_runtime_context
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e --arg wt "$WT" '.worktree == $wt' > /dev/null
+  echo "$output" | jq -e '.changed_files == ["apps/client/src/view.js"]' > /dev/null
+  echo "$output" | jq -e '
+    [.packages[].path] as $p |
+    ($p | index("package.json")) != null and
+    ($p | index("apps/client/package.json")) != null and
+    ($p | index("apps/server/package.json")) != null and
+    ($p | index("packages/types/package.json")) == null' > /dev/null
+  [ "$(echo "$output" | jq -r '.packages[] | select(.name == "client") | .scripts.dev')" = "touch $TMP/client-started" ]
+  [ ! -e "$TMP/client-started" ]
+  [ ! -e "$TMP/server-started" ]
+}
+
+@test "verb_main accepts runtime-context as a read-only verb" {
+  git init -q "$WT"
+  git -C "$WT" symbolic-ref HEAD refs/heads/main
+  git -C "$WT" config user.email test@test
+  git -C "$WT" config user.name test
+  printf 'base\n' > "$WT/file.txt"
+  git -C "$WT" add file.txt
+  git -C "$WT" commit -q -m base
+  seed_state worktree_done
+  run bash -c "cd '$WT' || exit 9; $SRCS; verb_main runtime-context"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.changed_files == [] and (.packages | type) == "array"' > /dev/null
+}
+
+@test "runtime lifecycle verbs allocate, start, and stop a managed service" {
+  git init -q "$WT"
+  git -C "$WT" symbolic-ref HEAD refs/heads/main
+  git -C "$WT" config user.email test@test
+  git -C "$WT" config user.name test
+  printf 'base\n' > "$WT/file.txt"
+  git -C "$WT" add file.txt
+  git -C "$WT" commit -q -m base
+  seed_state worktree_done
+
+  run bash -c "cd '$WT' || exit 9; $SRCS; verb_main runtime-port"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ^[0-9]+$ ]]
+
+  run bash -c "cd '$WT' || exit 9; $SRCS; verb_main runtime-start sleeper --command 'sleep 60'"
+  [ "$status" -eq 0 ]
+  pid=$(echo "$output" | jq -r .pid)
+  kill -0 "$pid"
+  run bash -c "cd '$WT' || exit 9; $SRCS; verb_main runtime-stop"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r .status)" = "stopped" ]
+  ! kill -0 "$pid" 2>/dev/null
+}
+
 # --- set -e safety ------------------------------------------------------------------
 
 @test "verbs survive set -euo pipefail (next, gated step, status)" {
@@ -333,7 +523,7 @@ EOF
   seed_state test_plan_done 0 feat
   run --separate-stderr bash -c "set -euo pipefail
     $SRCS
-    export WT='$WT' SOURCE_REPO='$SRC' TICKET=TRA-9 AUTOPILOT_VERIFY=light
+    export WT='$WT' SOURCE_REPO='$SRC' TICKET=TRA-9 AUTOPILOT_VERIFY=full AUTOPILOT_VERIFY_CMD=true
     verify_merge_to_local_main() { printf 'deadbeef\n'; return 1; }
     verb_step 08-local-merge"
   [ "$status" -eq 1 ]
@@ -348,8 +538,9 @@ EOF
   [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "test_plan_done" ]
 }
 
-@test "verb_step 08-local-merge success (light): merges, releases lock, exactly one report" {
+@test "verb_step 08-local-merge success (light): marks compatibility phase without touching main" {
   SRC=$(make_src_repo)
+  before=$(git -C "$SRC" rev-parse main)
   seed_state test_plan_done 0 feat
   run --separate-stderr bash -c "set -euo pipefail
     $SRCS
@@ -357,12 +548,90 @@ EOF
     verb_step 08-local-merge"
   [ "$status" -eq 0 ]
   [ ! -d "$SRC/.git/autopilot-verify.lock" ]
-  git -C "$SRC" merge-base --is-ancestor feat main
+  [ ! -e "$SRC/.autopilot-state/restart.json" ]
+  [ "$(git -C "$SRC" rev-parse main)" = "$before" ]
+  ! git -C "$SRC" merge-base --is-ancestor feat main
   [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "local_merge_done" ]
   # exactly one report line (the EXIT trap must not double-emit on success)
   [ "$(wc -l < "$WT/.autopilot/reports.jsonl")" -eq 1 ]
   [ "$(jq -r .rc "$WT/.autopilot/reports.jsonl")" = "0" ]
   [ "$(echo "$output" | jq -r .phase)" = "08-local-merge" ]
+}
+
+@test "verb_step 08-local-merge success (full): merges and runs the verify gate" {
+  SRC=$(make_src_repo)
+  seed_state test_plan_done 0 feat
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' SOURCE_REPO='$SRC' TICKET=TRA-9 AUTOPILOT_VERIFY=full
+    export AUTOPILOT_VERIFY_CMD='test -f file.txt'
+    verb_step 08-local-merge"
+  [ "$status" -eq 0 ]
+  [ ! -d "$SRC/.git/autopilot-verify.lock" ]
+  git -C "$SRC" merge-base --is-ancestor feat main
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "local_merge_done" ]
+  [ "$(jq -r .rc "$WT/.autopilot/reports.jsonl")" = "0" ]
+}
+
+@test "step_env_verify light runs without app URL, browser binary, health check, or source-env mutation" {
+  seed_state local_merge_done 0 feat
+  export AUTOPILOT_VERIFY=light AUTOPILOT_APP_URL="" AUTOPILOT_BROWSER_CMD=missing-browser
+  export AUTOPILOT_APP_CMD="npm run dev -- --port \$CLIENT_PORT"
+  export SOURCE_REPO="$TMP/source-must-stay-unused" TICKET=TRA-9
+  env_healthy() { printf called > "$TMP/health-called"; return 1; }
+  run_phase() {
+    printf '%s|%s|%s|%s\n' "$1" "$VERIFY_MODE" "$APP_URL" "$APP_CMD" > "$TMP/light-runtime"
+    mkdir -p "$WT/.autopilot"
+    printf 'PASS\n' > "$WT/.autopilot/test-results.md"
+  }
+  run step_env_verify
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/light-runtime")" = '09-browser-verify|light||npm run dev -- --port $CLIENT_PORT' ]
+  [ ! -e "$TMP/health-called" ]
+  [ ! -e "$SOURCE_REPO/.autopilot-state/restart.json" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "env_verify_done" ]
+}
+
+@test "step_test_plan light uses one focused agent pass" {
+  git init -q "$WT"
+  git -C "$WT" symbolic-ref HEAD refs/heads/main
+  git -C "$WT" config user.email test@test
+  git -C "$WT" config user.name test
+  printf 'base\n' > "$WT/tracked.txt"
+  git -C "$WT" add tracked.txt
+  git -C "$WT" commit -q -m base
+  git -C "$WT" checkout -q -b feat
+  printf 'change\n' >> "$WT/tracked.txt"
+  git -C "$WT" commit -q -am change
+  seed_state review_approved 0 feat
+  export AUTOPILOT_VERIFY=light
+  codex_available() { return 0; }
+  run_phase() { printf '%s\n' "$1" >> "$TMP/plan-phases"; }
+  run step_test_plan
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/plan-phases")" = "07a-test-plan" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "test_plan_done" ]
+}
+
+@test "step_test_plan full keeps cross-review and refine passes" {
+  git init -q "$WT"
+  git -C "$WT" symbolic-ref HEAD refs/heads/main
+  git -C "$WT" config user.email test@test
+  git -C "$WT" config user.name test
+  printf 'base\n' > "$WT/tracked.txt"
+  git -C "$WT" add tracked.txt
+  git -C "$WT" commit -q -m base
+  git -C "$WT" checkout -q -b feat
+  printf 'change\n' >> "$WT/tracked.txt"
+  git -C "$WT" commit -q -am change
+  seed_state review_approved 0 feat
+  export AUTOPILOT_VERIFY=full
+  codex_available() { return 0; }
+  run_phase() { printf '%s\n' "$1" >> "$TMP/plan-phases"; }
+  run step_test_plan
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/plan-phases")" = $'07a-test-plan\n07b-test-plan-review\n07c-test-plan-refine' ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "test_plan_done" ]
 }
 
 @test "verb stdout survives a noisy .autopilotrc (config_load runs on stderr)" {
@@ -392,4 +661,16 @@ EOF
   run --separate-stderr bash -c "cd '$SRC' && '$LIB_DIR/../bin/autopilot' next --ticket tra-9"
   [ "$status" -eq 0 ]
   [ "$output" = "02-research" ]
+}
+
+@test "bin/autopilot delegates factory commands before ticket parsing" {
+  cat > "$TMP/fake-factory" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@"
+EOF
+  chmod +x "$TMP/fake-factory"
+  run env AUTOPILOT_FACTORY_BIN="$TMP/fake-factory" \
+    "$LIB_DIR/../bin/autopilot" factory status https://linear.app/x/project/demo-abc123def456
+  [ "$status" -eq 0 ]
+  [ "$output" = $'status\nhttps://linear.app/x/project/demo-abc123def456' ]
 }

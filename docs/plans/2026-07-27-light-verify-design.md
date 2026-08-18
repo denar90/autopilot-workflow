@@ -1,5 +1,10 @@
 # Light verify — design
 
+> **Superseded on 2026-08-13:** light verification now runs an isolated,
+> agent-selected runtime directly from the ticket worktree and never merges into
+> local main. See `2026-08-13-isolated-worktree-verify-design.md`. The history
+> below records the earlier iterations and is not the current contract.
+
 > **Errata (user correction, same day):** light KEEPS the guarded merge into
 > local main — the env must serve the change for browser testing to mean
 > anything. What light skips is only the `AUTOPILOT_VERIFY_CMD` gate on the

@@ -4,15 +4,16 @@
 # Agent profiles: resolve a command + output filter by profile name — the
 # bash-3.2-safe AUTOPILOT_AGENT seam (no associative arrays). primary/review/
 # master follow AUTOPILOT_AGENT (claude|codex, see config.sh); "cross" is the
-# independent second model, which INVERTS: codex under a claude primary,
-# claude under a codex primary (AUTOPILOT_CODEX_CMD holds it either way —
-# the variable name is historical).
+# explicitly configured second-model seam. It is Codex under a Claude primary,
+# disabled by balanced Codex, and may retain the legacy inversion under a
+# custom Codex setup (AUTOPILOT_CODEX_CMD is the historical variable name).
 agent_cmd_for() {
   case "$1" in
-    cross)  printf '%s' "$AUTOPILOT_CODEX_CMD" ;;
-    review) printf '%s' "$AUTOPILOT_AGENT_CMD_REVIEW" ;; # cheaper model for the 05x loop
-    master) printf '%s' "$AUTOPILOT_AGENT_CMD_MASTER" ;; # --managed conductor session (00-master)
-    *)      printf '%s' "$AUTOPILOT_AGENT_CMD" ;;
+    cross)    printf '%s' "$AUTOPILOT_CODEX_CMD" ;;
+    review)   printf '%s' "$AUTOPILOT_AGENT_CMD_REVIEW" ;; # cheaper model for the 05x loop
+    master)   printf '%s' "$AUTOPILOT_AGENT_CMD_MASTER" ;; # --managed conductor session (00-master)
+    research) printf '%s' "$AUTOPILOT_AGENT_CMD_RESEARCH" ;; # 02/03: read+summarize, cheap subagents
+    *)        printf '%s' "$AUTOPILOT_AGENT_CMD" ;;
   esac
 }
 
@@ -165,9 +166,16 @@ run_phase() {
   local name="$1"
   local profile="${2:-primary}"
   local resume="${3:-}"
-  local cmd filter
-  cmd="$(agent_cmd_for "$profile")"
-  [[ -n "$resume" ]] && cmd="$cmd --resume $resume"
+  local cmd filter codex_managed=0
+  if declare -F codex_phase_enabled >/dev/null 2>&1 \
+      && codex_phase_enabled "$profile"; then
+    codex_run_config_ensure || { log_err "Could not persist Codex run configuration."; return 1; }
+    codex_managed=1
+    cmd="$(codex_phase_label "$name")"
+  else
+    cmd="$(agent_cmd_for "$profile")"
+    [[ -n "$resume" ]] && cmd="$cmd --resume $resume"
+  fi
   filter="$(agent_filter_for "$profile")"
   local repo_root="${AUTOPILOT_ROOT}"
   local tmpl="${repo_root}/prompts/${name}.md"
@@ -182,14 +190,65 @@ run_phase() {
   if [[ -n "${MASTER_NOTE:-}" ]]; then
     printf '\n## Note from the master\n\n%s\n' "$MASTER_NOTE" >> "$rendered"
   fi
+  # Codex's command tool may yield a still-running session for long steps. A
+  # five-minute wait avoids waking the managed master every ~30 seconds and
+  # replaying its entire context merely to observe unchanged progress.
+  if [[ "$codex_managed" -eq 1 && "$name" == "00-master" ]]; then
+    cat >> "$rendered" <<'EOF'
 
-  log_info "Phase ${name} → ${cmd%% *}"
+## Codex managed-wait policy
+
+When an `autopilot step` command is still running, keep that single command
+attached and use the longest available non-blocking wait (target 300 seconds)
+before sampling it again. Do not poll every 30 seconds and do not produce
+progress commentary merely because the child phase is still healthy.
+EOF
+  fi
+  if [[ "$codex_managed" -eq 1 && "$name" != "00-master" ]]; then
+    cat >> "$rendered" <<EOF
+
+## Host resource budget
+
+This managed run is on a developer laptop. Keep validation concurrency at or
+below ${AUTOPILOT_TEST_CONCURRENCY:-2}: pass \
+\`--concurrency=${AUTOPILOT_TEST_CONCURRENCY:-2}\` to Turbo, \
+\`--maxWorkers=${AUTOPILOT_TEST_CONCURRENCY:-2}\` to Jest, and \
+\`--maxWorkers=${AUTOPILOT_TEST_CONCURRENCY:-2}\` to Vitest when those runners
+are used. Run one broad validation command at a time, prefer focused/affected
+checks while iterating, and run a broad required gate once after the fixes
+settle. Do not force uncached multi-package suites unless repository policy
+explicitly requires them.
+EOF
+  fi
+  if [[ -n "${AUTOPILOT_FACTORY_PROJECT_BRIEF:-}" \
+        && -f "${AUTOPILOT_FACTORY_PROJECT_BRIEF}" ]]; then
+    case "$name" in
+      00-master|02-research|03-plan|04-implement)
+        cat >> "$rendered" <<'EOF'
+
+## Factory project context
+
+EOF
+        cat "$AUTOPILOT_FACTORY_PROJECT_BRIEF" >> "$rendered"
+        ;;
+    esac
+  fi
+
+  log_info "Phase ${name} → ${cmd}"
   set_term_title "${TICKET:-autopilot} · ${name}"
   # Full raw output goes to log; terminal sees only the profile's filtered view.
-  ( cd "$WT" && eval "$cmd" ) < "$rendered" 2>&1 \
-    | tee "$logf" \
-    | "$filter"
-  local rc="${PIPESTATUS[0]}"
+  local rc
+  if [[ "$codex_managed" -eq 1 ]]; then
+    ( cd "$WT" && codex_phase_exec "$name" ) < "$rendered" 2>&1 \
+      | tee "$logf" \
+      | "$filter"
+    rc="${PIPESTATUS[0]}"
+  else
+    ( cd "$WT" && eval "$cmd" ) < "$rendered" 2>&1 \
+      | tee "$logf" \
+      | "$filter"
+    rc="${PIPESTATUS[0]}"
+  fi
   if [[ "$rc" -ne 0 ]]; then
     log_err "Phase ${name} exited ${rc}. Log: ${logf}"
     return "$rc"

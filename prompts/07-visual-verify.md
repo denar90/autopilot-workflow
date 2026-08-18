@@ -23,18 +23,35 @@ and APPENDED items in `.autopilot/feedback.json`.
      and exit 0 WITHOUT adding any items.
    - If mode is `on`, always proceed.
 
-3. Launch the app:
-   - If `{{APP_CMD}}` is non-empty, run it in the background.
-   - Otherwise use the project's own run skill / dev script (check for a `/run`-style
-     skill, `package.json` scripts like `dev`/`start`, `scripts/dev`, or the README).
-   - Poll until it's serving (the port/URL responds). ALWAYS tear the server down
-     before you exit (kill the background process), even on error.
+3. Launch the **smallest isolated runtime** that can render and exercise the changed
+   UI from this worktree:
+   - If a `## Note from the master` is appended below, use it as the supervisory
+     runtime hypothesis. Confirm it against the repository before launching; record
+     why you diverged if the scripts or acceptance flow require a different topology.
+   - If `.autopilot/runtime/managed-runtime.json` has `status:"running"` and the
+     master note names its URL(s), this is a managed runtime: validate the recorded
+     processes/URLs, ATTACH to it, and do not launch or stop services. Report a
+     topology problem for the master instead of silently replacing its environment.
+   - Inspect the diff and the project's own run instructions. Start the client only
+     when existing mocks, fixtures, static pages, Storybook, or local data make the
+     acceptance flow meaningful. Add a backend only when the actual criterion crosses
+     that boundary. Do not start the full Docker stack merely because it is the normal
+     project setup.
+   - If `{{APP_CMD}}` is non-empty, treat it as the preferred command. Otherwise use a
+     supported project command (`package.json` script, framework CLI, Make target,
+     `/run`-style skill, or README instruction). Docker/Compose is a last resort.
+   - Bind new services to loopback on currently unused ports; pass those ports through
+     the project's supported env/CLI configuration. Never kill, replace, or reuse an
+     unrelated process already listening on a default port.
+   - For a standalone/classic run with no managed runtime, track every process/container you create, poll its real health/page URL, capture
+     useful startup failures in the report, and ALWAYS tear down only what you started,
+     even on error. Never merge, checkout, commit, push, or alter the source checkout.
 
-4. Exercise the acceptance flows in a browser using your Playwright/browser tooling
-   (the `webapp-testing` or `dev-browser` skill). For each acceptance criterion,
-   navigate to the relevant screen, interact as needed, and capture a screenshot into
-   `.autopilot/screenshots/`. Compare what you see against the reference designs (when
-   present) and the textual criteria.
+4. Exercise the acceptance flows in a browser using the agent's browser tooling
+   (`agent-browser`, `webapp-testing`, `dev-browser`, or Playwright MCP). For each
+   acceptance criterion, navigate to the relevant screen, interact as needed, and
+   capture a screenshot into `.autopilot/screenshots/`. Compare what you see against
+   the reference designs (when present) and the textual criteria.
 
 5. For each acceptance criterion that is NOT met, append an object to `.items` in
    `.autopilot/feedback.json` (do not rewrite or reorder existing items):

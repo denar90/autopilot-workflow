@@ -121,12 +121,20 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_DEFAULT_ACTION` | `pr` | In `full` mode: what to do after review (`merge`/`pr`/`preview`/`hold`) |
 | `AUTOPILOT_WORKTREE_BASE` | `$HOME/wt` | Where worktrees live |
 | `AUTOPILOT_AGENT` | `claude` | `claude` \| `codex` — which CLI runs the primary/review/master phases (garbage → `claude`). See [Agents](#agents). |
-| `AUTOPILOT_AGENT_CMD` | `claude -p --output-format=stream-json --model $AUTOPILOT_MODEL` | Coding-agent CLI. Reads prompt on stdin. Under `AUTOPILOT_AGENT=codex` the default becomes `codex exec --json --sandbox $AUTOPILOT_CODEX_SANDBOX`. |
-| `AUTOPILOT_CODEX_CMD` | `codex exec --json --full-auto` | The **cross-review** command run each cycle between adversary and fixer (name is historical — it's the second-model seam, whatever CLI that is). Under `AUTOPILOT_AGENT=codex` it defaults to a `claude -p --output-format=stream-json …` invocation instead (empty — cross-review disabled — when `claude` isn't on PATH). Skipped if binary absent; empty to disable. |
-| `AUTOPILOT_CODEX_MODEL` | (none) | Model for codex-agent commands. Empty → `--model` omitted; codex uses its own default (`~/.codex/config.toml`). Only used while `AUTOPILOT_MODEL*` still hold `claude-*` names; a non-claude `AUTOPILOT_MODEL` passes through directly. |
+| `AUTOPILOT_AGENT_CMD` | `claude -p --output-format=stream-json --model $AUTOPILOT_MODEL` | Coding-agent CLI. Reads prompt on stdin. Balanced Codex phases bypass this string and use the safe built-in dispatcher; setting a custom command opts Codex into the legacy/custom path unless the preset is explicitly pinned. |
+| `AUTOPILOT_CODEX_PRESET` | `balanced` under Codex | `balanced`: built-in per-phase models/effort and fan-out limits, persisted per run. `custom`/`legacy`: historical `AUTOPILOT_AGENT_CMD*` behavior. Existing Codex MCP/plugins remain enabled in all modes. |
+| `AUTOPILOT_CODEX_SOL_MODEL` / `_TERRA_MODEL` / `_LUNA_MODEL` | `gpt-5.6-sol` / `gpt-5.6-terra` / `gpt-5.6-luna` | Models used by the balanced phase matrix. |
+| `AUTOPILOT_TEST_CONCURRENCY` | `2` | Managed Codex laptop ceiling (clamped 1–8). Passed to Turbo/Vitest/affected-test wrappers and rendered into worker prompts as explicit Turbo/Jest/Vitest limits. Claude commands are unchanged. |
+| `AUTOPILOT_CODEX_CMD` | `codex exec --json --full-auto` with Claude primary; empty with balanced Codex | Historical second-model cross-review seam. Balanced Codex stays pure Codex and does not auto-launch Claude. An explicit command remains supported. |
+| `AUTOPILOT_CODEX_MODEL` | (none) | Legacy single-model override. Setting it selects the custom command path unless `AUTOPILOT_CODEX_PRESET=balanced` is explicit. |
 | `AUTOPILOT_CODEX_PRICE_IN` / `_OUT` | (none) | USD per **million** input/output tokens for codex phases (codex reports tokens, not dollars). Both empty (default) → codex phases add $0 to `total_cost_usd`. `input_tokens` includes cached input — use a blended input rate. |
-| `AUTOPILOT_MODEL` | `claude-opus-4-8` | Model for implement/plan/research. Top Opus-tier ($5/$25). Set `claude-fable-5` for the frontier model (2× cost), or `claude-mythos-5` with Project Glasswing access. |
+| `AUTOPILOT_MODEL` | `claude-opus-4-8` | Model for implement. Top Opus-tier ($5/$25). Set `claude-fable-5` for the frontier model (2× cost), or `claude-mythos-5` with Project Glasswing access. |
 | `AUTOPILOT_MODEL_REVIEW` | `claude-opus-4-8` | Cheaper model for the review cycle (reviewer/adversary/fixer). Try `claude-sonnet-4-6` to cut further. |
+| `AUTOPILOT_MODEL_RESEARCH` | `$AUTOPILOT_MODEL_REVIEW` | Model for research + plan. They read and summarize rather than author code, so they track the review tier unless pinned. |
+| `AUTOPILOT_EFFORT` / `_REVIEW` / `_RESEARCH` / `_MASTER` | (none) / (none) / `medium` / `medium` | Reasoning effort per profile — one of `low`, `medium`, `high`, `xhigh`, `max`. **Claude only**; codex has its own per-phase matrix. Empty omits `--effort`, leaving the CLI default (`xhigh`). Research and the master are discovery-and-dispatch work, so they default down. Anything outside the five levels omits the flag rather than failing the phase. |
+| `AUTOPILOT_RESEARCH_LOCATOR_MODEL` | `haiku` | Model for the `ap-locator` research subagent (pure Glob/Grep file location). |
+| `AUTOPILOT_RESEARCH_ANALYST_MODEL` | `sonnet` | Model for the `ap-patterns` / `ap-analyst` research subagents (snippet + convention extraction). |
+| `AUTOPILOT_RESEARCH_AGENTS` | (derived JSON) | The `claude --agents` payload defining those three subagents. Overrides same-named plugin agents. Set it **empty** to pass no `--agents` at all; set your own JSON to redefine the fan-out. |
 | `AUTOPILOT_MASTER_MODEL` | `$AUTOPILOT_MODEL_REVIEW` | Model for the `--managed` master session — a conductor, not a code writer, so it tracks the review tier unless pinned. To change the master's *command*, override `AUTOPILOT_AGENT_CMD_MASTER` — but that replaces the whole command **including** the `env BASH_DEFAULT_TIMEOUT_MS=… BASH_MAX_TIMEOUT_MS=…` prefix and `--max-turns 100`; carry them along or hour-long steps get auto-backgrounded mid-run. |
 | `AUTOPILOT_REVIEW_CYCLES` | `2` | Max review cycles (clamped 1–3). Default `2` re-reviews the fixer's output (early-exit stops once fixes are clean, so it's usually ~1 extra finder pass). Set `1` for the leanest run, `3` for migration-heavy changes. |
 | `AUTOPILOT_REVIEW_MODE` | `agent` | `agent`: the implement agent picks inline vs phased review per task (writes `.review` to state.json). `inline`: always resume the implement session with codex as the independent finder. `phased`: always the classic reviewer→adversary→codex→fixer phases. Inline needs codex on PATH + a resumable session, else falls back to phased. |
@@ -134,16 +142,16 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_METRICS` | `on` | Append a per-run JSON record to the metrics file (`off` to disable). |
 | `AUTOPILOT_METRICS_FILE` | `$XDG_STATE_HOME/autopilot/runs.jsonl` | Where per-run metrics records are appended. |
 | `AUTOPILOT_METRICS_SINK` | (none) | Command the record is piped to (PostHog/Langfuse/webhook exporter). |
-| `AUTOPILOT_VERIFY_CMD` | `make check test` | Run at end of implement + after each fixer cycle |
+| `AUTOPILOT_VERIFY_CMD` | (none) | Pin the verification command. **Empty (default): the agent derives it per phase** from the repo's own docs (`CLAUDE.md`/`AGENTS.md`, README) and manifests (`package.json` scripts, Makefile…), scoped to the diff — see [Verification](#verification). Set it to force one command; `--verify=full`'s merged-main gate is bash, not an agent, so it **skips with a warning** unless this is set. |
 | `AUTOPILOT_VISUAL` | `auto` | Visual verification of UI tasks (after review, before merge). `auto` = run but skip non-UI changes; `on` = always; `off` = never. |
-| `AUTOPILOT_APP_CMD` | (none) | How the visual phase launches the app. Empty → agent uses the project's run-skill/dev script. |
-| `AUTOPILOT_VERIFY` | `off` | `light` (bare `--verify`): test plan → guarded local-main merge → env health-check → browser/API run → PR. `full` (`--verify=full`): adds the `AUTOPILOT_VERIFY_CMD` gate on merged main (rolls back on failure). Legacy `on` = light. |
-| `AUTOPILOT_HEALTHCHECK` | (none) | Command that exits 0 when your attached `/dev-setup` env is up (e.g. `curl -fsS localhost:3000/health`). Required for `--verify`. |
-| `AUTOPILOT_ENV_RESTART_CMD` | (none) | Opt-in: command that restarts the dev env when the `--verify` health check fails — run at most once per env-verify attempt, wrapped in the restart broadcast. |
-| `AUTOPILOT_ENV_RESTART_WAIT` | `120` | Seconds to poll `AUTOPILOT_HEALTHCHECK` after `AUTOPILOT_ENV_RESTART_CMD` before giving up (non-numeric/0 → 120). |
-| `AUTOPILOT_APP_URL` | (none) | Base URL agent-browser drives during `--verify` (e.g. `http://localhost:3000`). |
-| `AUTOPILOT_BROWSER_CMD` | `agent-browser` | Browser-automation CLI for `--verify`. Skipped if the binary is absent. |
-| `AUTOPILOT_LOCK_POLL` | `5` | Seconds between polls while waiting for the cross-instance verify lock (`.git/autopilot-verify.lock`). |
+| `AUTOPILOT_APP_CMD` | (none) | Preferred lightweight app command for visual/light verification. Empty → agent selects a supported project command from the diff and repo instructions. |
+| `AUTOPILOT_VERIFY` | `off` | `light` (bare `--verify`): test plan → smallest isolated worktree runtime → browser/API/command run; no merge. `full` (`--verify=full`): guarded local-main merge + verify gate + attached-env run. Legacy `on` = light. |
+| `AUTOPILOT_HEALTHCHECK` | (none) | Full mode only: command that exits 0 when the attached `/dev-setup` env is up (e.g. `curl -fsS localhost:3000/health`). |
+| `AUTOPILOT_ENV_RESTART_CMD` | (none) | Full mode only, opt-in: command that restarts the attached env when its health check fails; run at most once per attempt and broadcast to other sessions. |
+| `AUTOPILOT_ENV_RESTART_WAIT` | `120` | Full mode: seconds to poll `AUTOPILOT_HEALTHCHECK` after `AUTOPILOT_ENV_RESTART_CMD` before giving up (non-numeric/0 → 120). |
+| `AUTOPILOT_APP_URL` | (none) | Full mode: required attached-env URL. Light mode: optional hint; the verifier normally selects an isolated URL/port itself. |
+| `AUTOPILOT_BROWSER_CMD` | `agent-browser` | Browser-automation CLI fallback. The phase can also use browser skills/MCPs available to the agent. |
+| `AUTOPILOT_LOCK_POLL` | `5` | Full mode: seconds between polls for the cross-instance local-main verify lock. |
 | `AUTOPILOT_SETUP_CMD` | (none) | Run inside fresh worktree (e.g. `pnpm install`) |
 | `AUTOPILOT_SYMLINKS` | (none) | Newline list of paths to symlink from source repo (`.env`, `.mcp.json`) |
 | `LINEAR_API_KEY` | (none) | Linear personal key (`lin_api_…`). Enables the headless REST fetch path (recommended for `--full`/CI); without it the fetch needs an authenticated Linear MCP. Keep it out of committed files. |
@@ -151,20 +159,35 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 
 ## Agents
 
-`AUTOPILOT_AGENT=codex` runs the whole pipeline on the Codex CLI: the primary, review, and master profiles all become `codex exec --json --sandbox $AUTOPILOT_CODEX_SANDBOX` invocations — prompt on stdin, JSONL events rendered by `codex_pretty`. The sandbox defaults to **`danger-full-access`**, matching the claude path's `--permission-mode bypassPermissions` (also unrestricted): the stricter `workspace-write` has **no network**, which breaks browser-verify (can't reach localhost or drive agent-browser), implement (can't install a new dependency), and research (can't fetch docs). Set `AUTOPILOT_CODEX_SANDBOX=workspace-write` to opt into the sandbox and accept those limits. The `claude-*` model defaults never leak into codex commands — set `AUTOPILOT_CODEX_MODEL`, or leave it empty to use codex's own configured default.
+`AUTOPILOT_AGENT=codex` runs the pipeline with the built-in **balanced** preset by default. Autopilot invokes `codex exec --json` directly—without shell `eval`—and selects the model, reasoning effort, and subagent policy for each phase. The resolved matrix is frozen in `<worktree>/.autopilot/run-config.json`; managed invocation settings are persisted in `state.json`, so a child verb cannot silently lose `--verify` or resource limits. CLI model/config flags outrank `~/.codex/config.toml`, but Autopilot does **not** pass `--ignore-user-config` or disable MCP/plugin entries: existing Linear, logs, browser, Storybook, and other Codex integrations remain enabled.
 
-**Cross-review inverts.** The independent second-model pass must not share the primary model, so under codex the cross seam (`AUTOPILOT_CODEX_CMD` — historical name) defaults to a `claude -p --output-format=stream-json …` invocation when `claude` is on PATH, and to empty (cross-review skipped with a warning) when it isn't.
+Managed Codex also enforces one live `step` per worktree with a PID/start-token lease. If a long command-tool call yields, a retry receives `{"error":"step already running",…}` instead of starting a second reviewer/fixer against the same files. Launcher interruption stops only that recorded process tree. Worker prompts and inherited runner hints cap broad local validation at `AUTOPILOT_TEST_CONCURRENCY` (default 2) so Turbo/Jest/Vitest do not fan out across the laptop unchecked.
+
+The sandbox defaults to **`danger-full-access`**, matching the claude path's `--permission-mode bypassPermissions` (also unrestricted): the stricter `workspace-write` has **no network**, which breaks browser-verify (can't reach localhost or drive agent-browser), implement (can't install a dependency), and research (can't fetch docs). Set `AUTOPILOT_CODEX_SANDBOX=workspace-write` to opt into the sandbox and accept those limits.
+
+Balanced model matrix:
+
+| Phase | Model / effort | Fan-out |
+| --- | --- | --- |
+| Managed master | Luna / medium | off |
+| Research | Sol / high | at most two Terra / medium helpers |
+| Plan + implementation | Sol / high | off |
+| Primary reviewer + fixer + merge resolution | Sol / high | off |
+| Commit review + adversary + visual/runtime verification | Terra / high | off |
+| Test-plan passes + PR body | Terra / medium | off |
+
+Balanced Codex is pure Codex: `AUTOPILOT_CODEX_CMD` defaults empty, so no Claude cross-review is launched. Set an explicit cross command only when you deliberately want one. Setting any legacy Codex model/agent command selects the custom path automatically; pin `AUTOPILOT_CODEX_PRESET=balanced` to force the matrix.
 
 Capability matrix — what changes under `AUTOPILOT_AGENT=codex`:
 
 | Capability | claude (default) | codex |
 | --- | --- | --- |
 | All phases (research→merge) | yes | yes |
-| `02` research subagent fan-out | `codebase-*` subagents | no fan-out — single-context research |
-| Visual verify / `--verify` browser skills | agent-side skills/MCPs | degraded: codex lacks the Claude-Code skills; phases are advisory and skip |
+| `02` research subagent fan-out | `codebase-*` subagents | max two Terra/medium helpers under a Sol/high lead |
+| Visual verify / `--verify` browser skills | agent-side skills/MCPs | existing Codex browser skills/MCPs remain enabled; Terra runs the phase |
 | Inline review (`05i`) | yes (session resume) | off — always phased (no claude session to resume) |
-| Cross-review (`05bx`) | codex | claude (inverted; skipped if `claude` absent) |
-| `--managed` master | yes | experimental (Bash timeout guardrails are Claude-specific; warned at launch) |
+| Cross-review (`05bx`) | codex | off by default (pure Codex; explicit command supported) |
+| `--managed` master | yes | Luna/medium with a hard per-worktree step lease, long-wait policy, and bounded local validation |
 | Cost tracking | `total_cost_usd` from the CLI | tokens × `AUTOPILOT_CODEX_PRICE_IN`/`_OUT` (unset → $0 recorded) |
 | Linear fetch | `LINEAR_API_KEY` REST path or Linear MCP | `LINEAR_API_KEY` REST path recommended (codex has no Linear MCP by default) |
 
@@ -172,8 +195,10 @@ Minimal pure-codex `.autopilotrc`:
 
 ```bash
 : "${AUTOPILOT_AGENT:=codex}"
-# optional: pin a model (empty = codex's own default) and price it for cost tracking
-# : "${AUTOPILOT_CODEX_MODEL:=gpt-5.5}"
+# balanced is automatic; optional tier overrides:
+# : "${AUTOPILOT_CODEX_SOL_MODEL:=gpt-5.6-sol}"
+# : "${AUTOPILOT_CODEX_TERRA_MODEL:=gpt-5.6-terra}"
+# : "${AUTOPILOT_CODEX_LUNA_MODEL:=gpt-5.6-luna}"
 # : "${AUTOPILOT_CODEX_PRICE_IN:=1.25}"
 # : "${AUTOPILOT_CODEX_PRICE_OUT:=10}"
 ```
@@ -220,47 +245,82 @@ After review converges, the `visual-verify` phase checks UI work against the tic
 
 - **Gate:** in `auto` it runs but exits early when the diff has no user-facing UI; `on` always runs; `off` skips the phase.
 - **Baseline:** design mockups/screenshots attached to the Linear ticket (`uploads.linear.app` images + image attachments) are downloaded during the fetch into `.autopilot/criteria/` and used as the comparison reference. Figma links are noted but not rendered.
-- **Run:** it launches the app via `AUTOPILOT_APP_CMD` (or the project's run-skill/dev script), drives the acceptance flows with the agent's Playwright tooling, and saves screenshots to `.autopilot/screenshots/`.
+- **Run:** it inspects the diff and launches the smallest meaningful UI runtime from the worktree — normally client-only, adding a backend only when the acceptance flow requires one. It binds unused loopback ports, drives the flow with the agent's browser tooling, saves screenshots, and tears down only what it started. `AUTOPILOT_APP_CMD` is an optional preferred command.
 - **Findings:** unmet criteria become `open` items (`source:"visual"`) the fixer addresses, then it re-verifies (bounded to 2 passes). A `.autopilot/visual-report.md` and the screenshots are surfaced at the review checkpoint.
 
 Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-browser` skill or a Playwright MCP) and a launchable app. It's advisory — a phase error warns and continues rather than aborting the run.
 
 ### Verify pipeline (`--verify` / `--verify=full`)
 
-`--verify` adds a **single-machine** verification stage between the review checkpoint and the PR (works with `--interactive` or `--full`):
+`--verify` adds a **single-machine** verification stage between the review checkpoint and the configured delivery action (works with `--interactive` or `--full`):
 
-1. **Test plan** — compose a manual test plan from the ticket + diff (each step tagged `[browser]` or `[api]`), have **codex** cross-review it, then refine it to `.autopilot/test-plan.md`.
-2. **Local-main merge** — merge the branch into your source checkout's **local `main`** with agent conflict-resolution. Guarded: it backs up `main`, rolls back on an unresolvable conflict, and **never pushes**. Uncommitted WIP in the source repo is fine — the merge runs in-place, and git itself refuses (changing nothing) if your WIP overlaps files the merge would touch. Rollback is WIP-safe (`reset --keep`, with a stash/restore fallback): a failed verify never destroys WIP.
-   - **`--verify=full` only:** run `AUTOPILOT_VERIFY_CMD` on the merged main (typecheck/lint/test), rolling the merge back if it fails. Bare `--verify` (light) skips this gate — the worktree already passed its own review/verify cycles — and goes straight to the env run. Legacy `AUTOPILOT_VERIFY=on` behaves as light.
-3. **Env verify** — health-check your `/dev-setup` env (`AUTOPILOT_HEALTHCHECK`), then run the plan against the env (now serving merged main): `[browser]` steps driven like a real user via **agent-browser** (`AUTOPILOT_BROWSER_CMD` against `AUTOPILOT_APP_URL`), `[api]` steps as direct HTTP calls. When `AUTOPILOT_ENV_RESTART_CMD` is set, a failed health check triggers **one** broadcast-wrapped restart attempt (announce → restart → poll up to `AUTOPILOT_ENV_RESTART_WAIT`s → ready) before falling back to the advisory skip. Results (`.autopilot/test-results.md` + screenshots) carry an **Environment under test** header (branch@sha, dirty flag).
-4. **PR** — the normal PR step.
+1. **Test plan + runtime decision** — compose a manual plan from the ticket and diff and classify the minimum useful topology (`command-only`, `client-only`, `server-only`, `client+server`, or `full-stack`). Light uses this focused one-pass plan; full has **codex** challenge coverage and unnecessary services, then runs a refinement pass. Steps are tagged `[browser]`, `[api]`, or `[command]`.
+2. **Light runtime (bare `--verify`)** — run the ticket branch directly from its worktree. In classic mode the verifier owns discovery/startup; in managed mode the top-level master discovers the commands, provisions required services with `runtime-port`/`runtime-start`, passes their URLs down, and stops them after verification. Both paths bind unused loopback ports, start only required processes, and require no app/health configuration. They do **not** checkout, merge, push, use the source checkout, or depend on the shared Docker environment. UI-only work can use a client/static/story harness; server-only work can use a focused command or API process; client+server/full-stack is selected only when the acceptance behavior needs it.
+3. **Full integration runtime (`--verify=full`)** — guarded merge into the source checkout's local `main`, run `AUTOPILOT_VERIFY_CMD` when explicitly pinned, then health-check and test the configured attached `/dev-setup` environment at `AUTOPILOT_APP_URL`. Merge conflicts or a failing pinned verify gate roll local main back; nothing is pushed. Optional remediation uses `AUTOPILOT_ENV_RESTART_CMD` and the restart broadcast.
+4. **Delivery** — continue to the normal `merge` / `pr` / `preview` / `hold` decision. Verification itself never changes the remote.
 
-**Modes:** in `--interactive` it prompts you to reload the env before the health-check; in `--full` run mode it skips the prompt and assumes the env is already running and hot-reloading local `main` (so the browser step tests stale code if it isn't). Set `AUTOPILOT_HEALTHCHECK` + `AUTOPILOT_APP_URL`, and have `agent-browser` on PATH. The env/browser steps are **advisory** (recorded, not a hard gate); the merge is **not** (an unresolvable conflict — or in full, a failing verify gate — fails the run and is rolled back).
-
-**Multiple instances:** several autopilots can target the same local `main` (light or full). Only the **merge itself** is serialized, on a lock at `.git/autopilot-verify.lock` — waiters stand by and start the moment it frees (dead holders reclaimed automatically); each merge stacks on the main the previous instance left. Browser runs are **not** serialized: another instance merging mid-run bumps the restart epoch, and the browser agent re-checks steps that failed under it (wait for `ready`, retry once) instead of reporting false failures. `AUTOPILOT_LOCK_POLL` (default 5s) tunes waiter polling.
-
-**Local-main hygiene:** new worktrees always branch from **`origin/<main>`** (fetched fresh), never local main — so verify-merges can't leak into new work. They do accumulate on local main, though; once their PRs land upstream, refresh when no verify is in flight: `git fetch origin && git reset --keep origin/main` (`--keep` preserves WIP).
-
-Service restarts (yours or another instance's) are broadcast via `<repo>/.autopilot-state/restart.json` — see [docs/restart-protocol.md](docs/restart-protocol.md) for the contract. Dev-setup etiquette: announce before you restart, and if the epoch grew since you last looked, retry your latest failed steps before diagnosing — the browser-verify agent does this automatically.
+The runtime/browser result is advisory and is written to `.autopilot/test-results.md`; startup failures and unavailable browser tooling are recorded as failures instead of silently claiming coverage. Light runs are naturally isolated across Autopilot instances. Full runs serialize only the local-main merge using `.git/autopilot-verify.lock`; attached-env restarts use the protocol in [docs/restart-protocol.md](docs/restart-protocol.md).
 
 ### Managed mode (`--managed`)
 
-`--managed` creates the worktree, then hands the run to **one headless master agent session** (`prompts/00-master.md`) that drives the same ralph loop through step-level verbs: `status` → `step <next>` → classify the report → repeat. The pipeline itself is unchanged — same phases, prompts, state markers, and locks — what moves into the master is the **judgment**: how to classify a failure (transient / content / structural), whether to spend a retry, what one-sentence `--note` to attach to a re-step, and when to escalate. Composes with `--full` / `--verify` — the master's steps inherit them.
+`--managed` creates the worktree, then hands the run to **one headless master agent session** (`prompts/00-master.md`) that drives the same ralph loop through step-level verbs: `status` → `step <next>` → classify the report → repeat. The master owns runtime understanding **and provisioning**: before visual/test-plan/runtime phases it calls `runtime-context`, reads the relevant package scripts/docs, decides the minimum credible topology, obtains unused ports, and starts the discovered project commands through the managed runtime lifecycle. Child phases attach to those URLs; the master stops services afterward, with the launcher EXIT trap as a crash backstop. No `AUTOPILOT_APP_CMD`, `AUTOPILOT_APP_URL`, or health command is needed for managed light verification. Composes with `--full` / `--verify`.
 
-**Degradation guarantee:** kill the master at any time — it can never strand a run. Resume with either driver:
+**Degradation guarantee:** kill the master at any time — the launcher terminates the exact PID/start-token process tree recorded by the worktree's step lease and preserves the last completed phase. Resume with either driver:
 
 ```bash
 autopilot --managed <ticket>   # a new master reconstructs from reports.jsonl + state.json
 autopilot <ticket>             # the classic loop picks up from the same phase marker
 ```
 
-Before resuming, confirm the in-flight step's agent process actually ended — killing the master does not kill a phase agent it had already launched, and an orphaned step keeps running (two agents driving one worktree race each other).
+`autopilot status --ticket X` reports `.in_flight` while a step supervisor or its child is alive. A duplicate `step` is refused; dead leases are reclaimed on the next step. This is process-identity scoped—Autopilot never kills every `codex`, `node`, or test process by name.
 
 **Exit codes:** `0` only when the run reached phase `merged`. `3` when the master session ended short of it (escalated, stalled, out of turns) — the decision trail is `<worktree>/.autopilot/reports.jsonl`, and the master's final message in `<worktree>/.autopilot/logs/00-master.log` is its diagnosis. Any other nonzero is the master session itself failing (the process rc propagates).
 
 **Run it headless with `--full`.** Managed + interactive needs a live tty: the 03/07 checkpoints talk to you on the terminal while the master blocks on the step. The launcher warns about the combination, and a checkpoint without a usable tty fails fast instead of hanging.
 
-**The master may decide** failure classification, retries (at most 2 re-steps per phase, counted across master restarts via `reports.jsonl`), notes, and escalation. **It may not** skip a quality gate (review cycles, checkpoints, verify phases — the verbs' gating refuses out-of-order steps anyway), edit code, or run git mutations — it's a conductor, not a player.
+**The master may decide** runtime topology/provisioning, failure classification, retries (at most 2 re-steps per phase, counted across master restarts via `reports.jsonl`), notes, and escalation. It may inspect the diff and relevant manifests/config read-only and start discovered commands only through the lifecycle verbs below. **It may not** skip a quality gate, edit code, run git mutations, or launch untracked background processes directly.
+
+### Linear project factory
+
+With `autopilot-pipeline` installed (or available as the sibling source repo),
+Autopilot exposes a durable multi-ticket supervisor:
+
+```bash
+autopilot factory start \
+  https://linear.app/trayo/project/self-serve-to-do-august-2026-ce7ee947cd5b/issues \
+  --max-workers 2 \
+  --test-workers 1 \
+  --verify light \
+  --delivery pr
+```
+
+The factory fetches the whole project with pagination, stores its jobs and
+explicit Linear blocker DAG in SQLite, and launches dependency-ready tickets as
+independent `--managed --full --verify` Codex runs. Each worker gets its own
+branch/worktree/leases and a shared project brief. Parallelism is bounded at
+both levels: `--max-workers` tickets globally, `--test-workers` validation
+workers per ticket, and one research helper per ticket by default. MCP and the
+project's normal Codex user configuration remain enabled.
+
+PR delivery is dependency-safe: an issue blocked by another project issue is
+not released merely because the blocker opened a PR; the supervisor waits for
+`gh` to report that PR merged. Full verification is deliberately rejected for
+parallel factories because it mutates shared local-main/runtime state; use the
+isolated light verifier.
+
+```bash
+autopilot factory status <project-url>
+autopilot factory pause <project-url>
+autopilot factory resume <project-url>
+autopilot factory retry <project-url> TRA-1234
+autopilot factory stop <project-url>
+```
+
+Factory commands print a short operator summary by default; add `--json` for
+the complete machine-readable jobs and dependency state.
+
+Set `AUTOPILOT_FACTORY_BIN=/path/to/factory.sh` when the factory executable is
+not installed as `autopilot-factory` and the repositories are not siblings.
 
 #### Verbs
 
@@ -269,14 +329,18 @@ The master's control surface — equally usable by hand to drive or inspect any 
 | Verb | What it does | Stdout |
 | --- | --- | --- |
 | `autopilot step <phase> [--ticket X] [--note "…"]` | Runs exactly one phase, gated by the same marker logic as the classic loop; `--note` appends one sentence of context to the phase prompt | One report JSON (`phase`, `rc`, `duration_s`, `ts`, `cost_usd`, `open_findings`, `artifacts`, `error_tail`, `session_id`), also appended to `reports.jsonl`; exit code = the step's rc |
-| `autopilot status [--ticket X]` | Where the run is and what comes next | One compact JSON object (`ticket`, `phase`, `next`, `open_findings`, `total_cost_usd`, `branch`, `worktree`, `verify`, `review_mode_used`, `last_report`) |
+| `autopilot status [--ticket X]` | Where the run is and what comes next | One compact JSON object (`ticket`, `phase`, `next`, `open_findings`, `total_cost_usd`, `branch`, `worktree`, `verify`, `in_flight`, `review_mode_used`, `last_report`) |
 | `autopilot next [--ticket X]` | Next phase to run | The phase name; nothing + rc 1 when the pipeline is complete |
 | `autopilot report <phase> [--ticket X]` | Re-reads a phase's last result | That phase's last `reports.jsonl` line; rc 1 when none |
+| `autopilot runtime-context [--ticket X]` | Read-only runtime briefing: review diff, relevant/runnable `package.json` scripts (including sibling client/server packages), and high-signal run files | One compact JSON object; runs no project command |
+| `autopilot runtime-port [--ticket X]` | Find an unused loopback port for immediate managed use | Port number |
+| `autopilot runtime-start <name> --ticket X --cwd <relative-path> --url <url> --command "<command>"` | Start a foreground command selected from project docs/scripts, detach it, and record PID identity + log + URL | One compact service JSON object |
+| `autopilot runtime-stop [--ticket X]` | Stop identity-matching managed process trees and close the runtime lease | Compact runtime summary JSON |
 
 Contract:
 
-- **Outcomes classify by payload shape, never by rc alone:** `{"error": …}` is a gate refusal (rc 3 — `phase already done`, `prerequisite missing`, or `verify disabled`; no work ran), `{"phase": …}` is a step report whose `.rc` is the step's outcome.
-- **One in-flight step per worktree:** re-stepping a phase while its step is still running races the worktree and the phase log — wait for it or kill it first.
+- **Outcomes classify by payload shape, never by rc alone:** `{"error": …}` is a gate refusal (rc 3 — `phase already done`, `prerequisite missing`, `verify disabled`, or `step already running`; no new work ran), `{"phase": …}` is a step report whose `.rc` is the step's outcome.
+- **One in-flight step per worktree:** enforced by an atomic lease containing supervisor and child PID/start-token identities. Wait while status `.in_flight` is non-null; never infer death from a missing report.
 - **stdout carries only the answer:** the JSON (or phase name) — progress and logs go to stderr, so verbs pipe cleanly into `jq`.
 
 Phase names are the ones `autopilot next` and the usage text print (`01-worktree` … `06-merged`), with `05-review-cycles` as a single **aggregate** phase — one step runs the whole remaining review loop. `--ticket X` resolves the worktree from anywhere; without it, run from inside a worktree.
@@ -405,11 +469,11 @@ Default worktree base is `$HOME/wt/<project>/<ticket>/`. Repos with their own wo
 
 ### Per-phase model overrides
 
-The review cycle is split off via `AUTOPILOT_MODEL_REVIEW` (default `claude-opus-4-8`): reviewer/adversary/fixer run on it through the agent-profile `review` seam, while implement/plan/research use `AUTOPILOT_MODEL`. Finer-grained per-phase knobs (`AUTOPILOT_MODEL_ADVERSARY`, etc.) are a natural extension of the same `agent_cmd_for` dispatcher.
+`agent_cmd_for` dispatches four profiles: `primary` (implement), `review` (the 05x loop), `research` (02-research + 03-plan), and `master`. Each has its own model and effort knob; only implement still runs on `AUTOPILOT_MODEL` by default. Finer-grained splits (`AUTOPILOT_MODEL_ADVERSARY`, etc.) are a natural extension of the same dispatcher.
 
 ### Intra-phase agent fan-out (subagents / workflows)
 
-The bash pipeline is the right *spine* — portable across agent CLIs, resumable across crashes/checkpoints, transparent on-disk state — and the top-level flow (implement → review → merge) is inherently sequential, so it should stay as-is. The leverage is *inside* phases that are naturally multi-perspective or parallel. `research` already fans out (`codebase-*` subagents); `review` is the next candidate. Two ways to add it, both **Claude-only**, so they'd be gated behind a config with the current serial review as the fallback:
+The bash pipeline is the right *spine* — portable across agent CLIs, resumable across crashes/checkpoints, transparent on-disk state — and the top-level flow (implement → review → merge) is inherently sequential, so it should stay as-is. The leverage is *inside* phases that are naturally multi-perspective or parallel. `research` already fans out (three `ap-*` subagents pinned to cheap models via `--agents`); `review` is the next candidate. Two ways to add it, both **Claude-only**, so they'd be gated behind a config with the current serial review as the fallback:
 
 - **(a) Prompt-level fan-out (recommended first):** the reviewer prompt spawns N parallel dimension-subagents (correctness / security / perf / tests), dedups, then adversarially verifies each survivor. Improves coverage *and* wall-clock (parallel), and is *more* independent (each dimension a fresh agent, no shared blind spot). No new substrate — it runs inside the existing `claude -p` review phase and degrades to a normal review on non-Claude agents. Fan-out is "what runs inside a review cycle," so it composes with the early-exit loop.
 - **(b) Workflow-backed phase:** back a phase (e.g. `05a`) with a deterministic Workflow script (parallel/pipeline primitives, schema'd output, its own journal) by swapping that phase's agent command. More orchestration power, but couples to the Claude Code/Workflow runtime — so it must be opt-in (like the codex tier) with the bash path preserved.

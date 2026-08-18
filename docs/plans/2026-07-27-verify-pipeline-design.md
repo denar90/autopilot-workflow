@@ -1,5 +1,9 @@
 # `--verify` Pipeline — Design
 
+> **Historical:** the attached-env/local-main design below is now the explicit
+> `--verify=full` path. Bare `--verify` uses the isolated worktree runtime in
+> `2026-08-13-isolated-worktree-verify-design.md`.
+
 **Goal:** A gated post-review pipeline that composes + hardens a manual test plan, merges the work into local `main` (with agent conflict-resolution), verifies a running dev env is healthy, drives that env through the test plan with **agent-browser**, then opens the PR.
 
 **Trigger:** new CLI flag `--verify` (sets `AUTOPILOT_VERIFY=on`). Off by default; composes with `--interactive` (it is effectively interactive-only — see Constraints).

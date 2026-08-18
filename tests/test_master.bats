@@ -87,6 +87,16 @@ teardown() {
   grep -q 'TRA-9' "$TMP/out.md"
   grep -q "$TMP/wtree" "$TMP/out.md"
   grep -q "$TMP/src" "$TMP/out.md"
+  grep -q 'runtime-context --ticket TRA-9' "$TMP/out.md"
+  grep -q 'package.json' "$TMP/out.md"
+  grep -q 'smallest honest topology' "$TMP/out.md"
+  grep -q 'compare it with your hypothesis' "$TMP/out.md"
+  grep -q 'runtime-start <name>' "$TMP/out.md"
+  grep -q 'runtime-stop --ticket TRA-9' "$TMP/out.md"
+  grep -q 'requires no.*AUTOPILOT_APP_CMD' "$TMP/out.md"
+  grep -q 'Never wrap an Autopilot verb in `env -i`' "$TMP/out.md"
+  grep -q '\.in_flight' "$TMP/out.md"
+  grep -q 'SAME handle' "$TMP/out.md"
 }
 
 # --- launch path ---------------------------------------------------------------------
@@ -128,6 +138,8 @@ EOF
   [ -f "$WT/.autopilot/logs/00-master.log" ]
   ! grep -q '{{' "$WT/.autopilot/prompts/00-master.md"
   grep -q 'plan-managed' "$WT/.autopilot/prompts/00-master.md"
+  jq -e '.run.mode == "full" and .run.verify == "off" and .run.test_concurrency == 2' \
+    "$WT/.autopilot/state.json" >/dev/null
 }
 
 @test "--managed: master exits 0 but state short of merged → launcher exits 3 (no false green)" {
@@ -141,6 +153,57 @@ EOF
   [[ "$stderr" == *reports.jsonl* ]]
   [[ "$stderr" == *plan_approved* ]]                     # names the stuck phase
   [ "$(wc -l < "$TMP/master-observed")" -eq 1 ]          # no auto-retry
+}
+
+@test "--managed launcher EXIT stops services provisioned by the master" {
+  SRC=$(make_src_repo)
+  printf '# Plan\n' > "$TMP/plan-managed.md"
+  export AUTOPILOT_WORKTREE_BASE="$TMP/base"
+  cat > "$TMP/runtime-master" <<EOF
+#!/bin/sh
+cat > /dev/null
+"$BIN" runtime-start sleeper --command "sleep 60" > "$TMP/runtime-service.json"
+t=\$(mktemp)
+jq '.phase="merged"' .autopilot/state.json > "\$t" && mv "\$t" .autopilot/state.json
+exit 0
+EOF
+  chmod +x "$TMP/runtime-master"
+  export AUTOPILOT_AGENT_CMD_MASTER="$TMP/runtime-master"
+  run --separate-stderr bash -c "cd '$SRC' && '$BIN' --managed --full '$TMP/plan-managed.md'"
+  [ "$status" -eq 0 ]
+  pid=$(jq -r .pid "$TMP/runtime-service.json")
+  ! kill -0 "$pid" 2>/dev/null
+  WT="$TMP/base/src/plan-managed"
+  [ "$(jq -r .status "$WT/.autopilot/runtime/managed-runtime.json")" = "stopped" ]
+}
+
+@test "--managed launcher EXIT terminates an orphaned recorded step child" {
+  SRC=$(make_src_repo)
+  printf '# Plan\n' > "$TMP/plan-managed.md"
+  export AUTOPILOT_WORKTREE_BASE="$TMP/base"
+  cat > "$TMP/orphan-master" <<EOF
+#!/bin/sh
+cat > /dev/null
+mkdir -p .autopilot/step.lock
+sleep 60 >/dev/null 2>&1 &
+child=\$!
+owner_token=\$(ps -p \$\$ -o lstart= | sed 's/^[[:space:]]*//;s/[[:space:]]*\$//')
+child_token=\$(ps -p \$child -o lstart= | sed 's/^[[:space:]]*//;s/[[:space:]]*\$//')
+jq -nc --argjson pid \$\$ --arg owner_token "\$owner_token" \
+  --argjson child \$child --arg child_token "\$child_token" \
+  '{phase:"04-implement",pid:\$pid,start_token:\$owner_token,child_pid:\$child,child_start_token:\$child_token,started_at:"now"}' \
+  > .autopilot/step.lock/owner.json
+printf '%s\n' \$child > "$TMP/orphan-child.pid"
+exit 7
+EOF
+  chmod +x "$TMP/orphan-master"
+  export AUTOPILOT_AGENT_CMD_MASTER="$TMP/orphan-master"
+
+  run --separate-stderr bash -c "cd '$SRC' && '$BIN' --managed --full '$TMP/plan-managed.md'"
+
+  [ "$status" -eq 7 ]
+  child=$(cat "$TMP/orphan-child.pid")
+  ! kill -0 "$child" 2>/dev/null
 }
 
 @test "--managed: nonzero master rc propagates, launcher points at reports.jsonl, no auto-retry" {

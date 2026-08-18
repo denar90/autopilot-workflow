@@ -67,7 +67,7 @@ setup() {
   [ "$(agent_filter_for cross)" = "codex_pretty" ]
 }
 
-@test "cross under AUTOPILOT_AGENT=codex: config_load yields a claude cross pass end-to-end" {
+@test "balanced Codex keeps the cross seam disabled even when claude is installed" {
   TMP="$(mktemp -d)"
   mkdir -p "$TMP/stub"
   printf '#!/bin/sh\nexit 0\n' > "$TMP/stub/claude"
@@ -75,10 +75,10 @@ setup() {
   run bash -c "PATH='$TMP/stub':\$PATH; cd '$TMP'
     source '$LIB_DIR/ui.sh'; source '$LIB_DIR/config.sh'; source '$LIB_DIR/agent.sh'
     export AUTOPILOT_AGENT=codex; config_load
-    [ \"\$(agent_filter_for cross)\" = agent_pretty ] && codex_available && echo inverted-ok"
+    ! codex_available && echo pure-codex-ok"
   rm -rf "$TMP"
   [ "$status" -eq 0 ]
-  [[ "$output" == *inverted-ok* ]]
+  [[ "$output" == *pure-codex-ok* ]]
 }
 
 @test "codex_available false when AUTOPILOT_CODEX_CMD empty" {
@@ -294,4 +294,15 @@ EOF
   run phase_session_id "$TMP/x.log"
   [ "$status" -ne 0 ]
   rm -rf "$TMP"
+}
+
+@test "agent_cmd_for research resolves the research command, not the primary one" {
+  AUTOPILOT_AGENT_CMD="primary-cmd" \
+  AUTOPILOT_AGENT_CMD_REVIEW="review-cmd" \
+  AUTOPILOT_AGENT_CMD_MASTER="master-cmd" \
+  AUTOPILOT_AGENT_CMD_RESEARCH="research-cmd" \
+  AUTOPILOT_CODEX_CMD="cross-cmd" \
+  run bash -c 'source "$1"; agent_cmd_for research' _ "$LIB_DIR/agent.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "research-cmd" ]
 }

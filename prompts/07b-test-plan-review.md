@@ -12,6 +12,12 @@ The ONLY file you may write/edit is `.autopilot/test-plan.md`. Do not touch sour
    - Steps that aren't concrete/observable (vague action or expected result).
    - Missing negative/edge/permission cases the diff implies.
    - Wrong or stale routes/selectors vs. the actual change.
+   - An oversized runtime topology. Challenge every proposed process: can the same
+     behavior be proved command-only, client-only, or server-only? Reject fixed ports,
+     needless Docker/Compose, and backend startup for UI work that existing mocks or
+     fixtures can exercise.
+   - Missing working directories, start commands, health probes, dynamic port
+     placeholders, or client→server configuration needed to run the chosen topology.
 3. Append a `## Cross-review notes (codex)` section to `.autopilot/test-plan.md` listing
    the gaps and concrete additions — do NOT rewrite the author's steps; the refine pass
    folds your notes in.

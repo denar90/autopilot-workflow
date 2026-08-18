@@ -10,6 +10,7 @@ setup() {
 }
 
 teardown() {
+  managed_runtime_stop_all "$TMP/wt" >/dev/null 2>&1 || true
   rm -rf "$TMP"
 }
 
@@ -24,6 +25,44 @@ teardown() {
   [ "$status" -eq 0 ]
   AUTOPILOT_HEALTHCHECK="false" run env_healthy
   [ "$status" -ne 0 ]
+}
+
+@test "managed_runtime_free_port returns an available numeric loopback port" {
+  run managed_runtime_free_port
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ^[0-9]+$ ]]
+  [ "$output" -gt 0 ]
+  [ "$output" -lt 65536 ]
+}
+
+@test "managed runtime starts, records identity, and stops its process tree" {
+  wt="$TMP/wt"
+  mkdir -p "$wt/.autopilot"
+  run managed_runtime_start "$wt" sleeper . "" "sleep 60"
+  [ "$status" -eq 0 ]
+  pid=$(echo "$output" | jq -r .pid)
+  token=$(echo "$output" | jq -r .start_token)
+  kill -0 "$pid"
+  _managed_runtime_identity_matches "$pid" "$token"
+  file=$(managed_runtime_file "$wt")
+  [ "$(jq -r .status "$file")" = "running" ]
+  [ "$(jq -r '.services[0].name' "$file")" = "sleeper" ]
+  managed_runtime_stop_all "$wt"
+  ! kill -0 "$pid" 2>/dev/null
+  [ "$(jq -r .status "$file")" = "stopped" ]
+  [ "$(jq -r '.services[0].status' "$file")" = "stopped" ]
+}
+
+@test "managed runtime cleanup ignores a stale/reused pid identity" {
+  wt="$TMP/wt"
+  mkdir -p "$wt/.autopilot/runtime"
+  file=$(managed_runtime_file "$wt")
+  jq -n --argjson pid "$$" \
+    '{owner:"managed-master",status:"running",services:[{name:"stale",pid:$pid,start_token:"definitely-not-this-process",status:"running"}]}' \
+    > "$file"
+  managed_runtime_stop_all "$wt"
+  kill -0 "$$"                       # cleanup did not signal this bats process
+  [ "$(jq -r .status "$file")" = "stopped" ]
 }
 
 @test "verify_reset_local_main preserves non-overlapping WIP (reset --keep path)" {

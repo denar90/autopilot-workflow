@@ -70,7 +70,7 @@ step_worktree() {                  # marker: worktree_done
 # io: none of its own (run_phase only).
 step_research() {                  # marker: research_done
   if need research_done; then
-    run_phase 02-research || { log_err "research phase failed — stopping."; exit 1; }
+    run_phase 02-research research || { log_err "research phase failed — stopping."; exit 1; }
     mark_phase research_done
   fi
 }
@@ -78,7 +78,7 @@ step_research() {                  # marker: research_done
 # io: none of its own (run_phase only).
 step_plan() {                      # marker: plan_done
   if need plan_done; then
-    run_phase 03-plan || { log_err "plan phase failed — stopping."; exit 1; }
+    run_phase 03-plan research || { log_err "plan phase failed — stopping."; exit 1; }
     mark_phase plan_done
   fi
 }
@@ -94,12 +94,16 @@ step_plan_approved() {             # marker: plan_approved
 }
 
 # io: reads WT AUTOPILOT_VERIFY_CMD; sets impl_base impl_commits;
-# sets+exports PLAN_PATH VERIFY_CMD.
+# sets+exports PLAN_PATH VERIFY_CMD BASE_SHA.
 step_implement() {                 # marker: implement_done
   if need implement_done; then
     PLAN_PATH=$(jq -r .plan_path "$WT/.autopilot/state.json")
     export PLAN_PATH
     export VERIFY_CMD="$AUTOPILOT_VERIFY_CMD"
+    # The prompt's pre-existing-failure rule re-runs checks against the base to
+    # prove a failure isn't ours, so it needs the base SHA.
+    BASE_SHA=$(git -C "$WT" merge-base "$(base_ref "$WT")" HEAD 2>/dev/null || echo "")
+    export BASE_SHA
     run_phase 04-implement || { log_err "implement phase failed — stopping."; exit 1; }
     # Guard: implement must produce real work. If it exits 0 but leaves zero commits
     # over the base (e.g. the agent was interrupted and the CLI exited cleanly), do
@@ -249,10 +253,14 @@ step_test_plan() {                 # marker: test_plan_done
   if need test_plan_done; then
     export BASE_SHA="$vbase" HEAD_SHA="$vhead"
     run_phase 07a-test-plan review || { log_err "test-plan compose failed — stopping."; exit 1; }
-    if codex_available; then
-      run_phase 07b-test-plan-review cross || log_warn "test-plan codex review errored; continuing."
+    if verify_full; then
+      if codex_available; then
+        run_phase 07b-test-plan-review cross || log_warn "test-plan codex review errored; continuing."
+      fi
+      run_phase 07c-test-plan-refine review || { log_err "test-plan refine failed — stopping."; exit 1; }
+    else
+      log_info "Light verify: using the focused one-pass test/runtime plan (full mode adds cross-review + refine)."
     fi
-    run_phase 07c-test-plan-refine review || { log_err "test-plan refine failed — stopping."; exit 1; }
     log_ok "Test plan ready: $WT/.autopilot/test-plan.md"
     mark_phase test_plan_done
   fi
@@ -262,6 +270,17 @@ step_test_plan() {                 # marker: test_plan_done
 # io: reads SOURCE_REPO TICKET WT; sets vbranch VMAIN vorig vmrc vbackup
 # (+VERIFY_LOCK_REPO via verify_lock_acquire); exports BRANCH MAIN_BRANCH SOURCE_REPO.
 step_local_merge() {               # marker: local_merge_done
+  # Light verification runs the ticket branch directly from its worktree. Keep
+  # the historical marker/verb so existing state files remain resumable, but do
+  # not acquire the shared lock, announce a restart, or touch the source repo.
+  if ! verify_full; then
+    if need local_merge_done; then
+      log_ok "Light verify: using the ticket worktree directly (no checkout, merge, or push)."
+      mark_phase local_merge_done
+    fi
+    return 0
+  fi
+
   # Serialize ONLY the merge into local main (git mutations + the restore point
   # must not interleave). The env/browser phase runs unlocked: another instance
   # merging mid-run bumps the restart epoch, and the browser agent's rule —
@@ -288,20 +307,20 @@ step_local_merge() {               # marker: local_merge_done
         ;;
       *) log_err "Cannot merge into local '$VMAIN' — precondition failed (see above)."; exit 1 ;;
     esac
-    # Full only: the merged main must also pass AUTOPILOT_VERIFY_CMD; else undo
-    # the merge entirely. Light trusts the worktree's own review/verify cycles
-    # and goes straight to the env/browser run.
-    if verify_full; then
-      if ! ( cd "$SOURCE_REPO" && eval "$AUTOPILOT_VERIFY_CMD" ); then
-        log_err "Verification failed on merged local '$VMAIN' — rolling back main to its pre-merge state."
-        verify_reset_local_main "$SOURCE_REPO" "$vbackup" || log_err "rollback incomplete — inspect $SOURCE_REPO manually."
-        git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true
-        exit 1
-      fi
-      log_ok "Local '$VMAIN' now contains '$vbranch' and passes verify (not pushed)."
-    else
-      log_ok "Local '$VMAIN' now contains '$vbranch' (light: AUTOPILOT_VERIFY_CMD skipped; not pushed)."
+    # Full integration verification gates the merged local main. A failure
+    # restores the pre-merge state before stopping. This runs in bash, not in an
+    # agent, so it cannot discover a command: with AUTOPILOT_VERIFY_CMD empty
+    # (the default — agents derive their own per phase) there is nothing to run,
+    # and silently "passing" an ungated merge would be a lie. Skip loudly.
+    if [[ -z "${AUTOPILOT_VERIFY_CMD:-}" ]]; then
+      log_warn "No AUTOPILOT_VERIFY_CMD set — skipping the merged-main verify gate (set it in .autopilotrc to gate merges)."
+    elif ! ( cd "$SOURCE_REPO" && eval "$AUTOPILOT_VERIFY_CMD" ); then
+      log_err "Verification failed on merged local '$VMAIN' — rolling back main to its pre-merge state."
+      verify_reset_local_main "$SOURCE_REPO" "$vbackup" || log_err "rollback incomplete — inspect $SOURCE_REPO manually."
+      git -C "$SOURCE_REPO" checkout "$vorig" >/dev/null 2>&1 || true
+      exit 1
     fi
+    log_ok "Local '$VMAIN' now contains '$vbranch' and passes verify (not pushed)."
     mark_phase local_merge_done
   fi
 
@@ -312,12 +331,13 @@ step_local_merge() {               # marker: local_merge_done
   verify_lock_release "$SOURCE_REPO"
 }
 
-# _env_verify_browser_run — the healthy-env body of step_env_verify, reached
-# from the originally-healthy path and the post-remediation path alike (extracted
-# so neither duplicates it).
+# _env_verify_agent_run — the verifier body of step_env_verify. Light calls it
+# directly so the agent can create an isolated runtime; full reaches it only
+# after the attached environment is healthy, from either the originally-healthy
+# path or the post-remediation path.
 # io: reads SOURCE_REPO WT AUTOPILOT_APP_URL (run_phase reads the exports
 # step_env_verify set).
-_env_verify_browser_run() {
+_env_verify_agent_run() {
   # Flip OUR "restarting" announcement to ready BEFORE the browser phase: the
   # merge+reload window it protects is over (env is healthy). Otherwise the
   # phase agent would see our own status:"restarting" for its whole run and
@@ -325,12 +345,24 @@ _env_verify_browser_run() {
   # while we're blocked on run_phase. Pid-scoped: a foreign announce is
   # untouched — and a foreign merge DURING our browser run is expected now
   # (the lock frees after our merge); the agent absorbs it via the epoch rule.
-  restart_ready "$SOURCE_REPO"
-  if browser_available && [[ -n "$AUTOPILOT_APP_URL" ]]; then
-    run_phase 09-browser-verify review || log_warn "browser-verify errored (advisory); continuing."
-    log_ok "Test results: $WT/.autopilot/test-results.md"
+  [[ "${VERIFY_MODE:-full}" == "light" ]] || restart_ready "$SOURCE_REPO"
+  # Light owns runtime discovery and may need no URL at all (for [command]
+  # checks), or may choose its URL after reserving isolated ports. Full still
+  # needs the configured attached-env URL. Do not shell-gate on the
+  # agent-browser binary: phase agents can have browser skills/MCPs even when
+  # the standalone CLI is absent, and API/command-only plans need no browser.
+  if [[ "${VERIFY_MODE:-full}" == "light" || -n "$AUTOPILOT_APP_URL" ]]; then
+    if run_phase 09-browser-verify review; then
+      if [[ -f "$WT/.autopilot/test-results.md" ]]; then
+        log_ok "Test results: $WT/.autopilot/test-results.md"
+      else
+        log_warn "Runtime verifier exited without writing test-results.md (advisory)."
+      fi
+    else
+      log_warn "runtime verification errored (advisory); continuing."
+    fi
   else
-    log_warn "agent-browser not on PATH or AUTOPILOT_APP_URL unset — recorded no browser results."
+    log_warn "AUTOPILOT_APP_URL unset for full verification — recorded no runtime results."
   fi
 }
 
@@ -339,11 +371,33 @@ _env_verify_browser_run() {
 # this step in a different process than step_local_merge.
 # io: reads SOURCE_REPO WT TICKET AUTOPILOT_MODE AUTOPILOT_APP_URL
 # AUTOPILOT_BROWSER_CMD AUTOPILOT_LOCK_POLL AUTOPILOT_ENV_RESTART_CMD (via
-# env_remediate); sets _vreply vpoll; sets+exports APP_URL BROWSER_CMD
-# RESTART_EPOCH RESTART_FILE ENV_BRANCH ENV_HEAD ENV_DIRTY.
+# env_remediate); sets _vreply vpoll; sets+exports VERIFY_MODE APP_URL APP_CMD
+# BROWSER_CMD RESTART_EPOCH RESTART_FILE ENV_BRANCH ENV_HEAD ENV_DIRTY.
 step_env_verify() {                # marker: env_verify_done
   if need env_verify_done; then
-    export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD"
+    export APP_URL="$AUTOPILOT_APP_URL" BROWSER_CMD="$AUTOPILOT_BROWSER_CMD" \
+           APP_CMD="$AUTOPILOT_APP_CMD"
+
+    # Bare --verify is self-contained: the phase agent inspects the diff and
+    # repository, starts only the required client/server processes from WT on
+    # isolated ports, tests them, and tears them down. It never waits on or
+    # mutates the source checkout's shared integration environment.
+    if ! verify_full; then
+      VERIFY_MODE=light
+      RESTART_EPOCH=0
+      RESTART_FILE=""
+      ENV_BRANCH=$(git -C "$WT" symbolic-ref --short HEAD 2>/dev/null || git -C "$WT" rev-parse --short HEAD 2>/dev/null || echo "?")
+      ENV_HEAD=$(git -C "$WT" rev-parse --short HEAD 2>/dev/null || echo "?")
+      ENV_DIRTY=$(if [[ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ]]; then echo yes; else echo no; fi)
+      export VERIFY_MODE RESTART_EPOCH RESTART_FILE ENV_BRANCH ENV_HEAD ENV_DIRTY
+      log_info "Light verify: agent is selecting the smallest isolated runtime from the ticket worktree."
+      _env_verify_agent_run
+      mark_phase env_verify_done
+      return 0
+    fi
+
+    VERIFY_MODE=full
+    export VERIFY_MODE
     # The /dev-setup env must serve the merged main — prompt for a reload in
     # interactive mode, assume hot-reload in full mode.
     _vreply=""
@@ -375,7 +429,7 @@ step_env_verify() {                # marker: env_verify_done
     if [[ "$_vreply" == "skip" ]]; then
       log_warn "Skipping env verification at your request."
     elif env_healthy; then
-      _env_verify_browser_run
+      _env_verify_agent_run
     elif env_remediate "$SOURCE_REPO" "autopilot:$TICKET"; then
       # Remediation restarted the env (announce → restart cmd → healthy). Our
       # announce bumped the epoch — re-capture so the browser agent's baseline
@@ -383,7 +437,7 @@ step_env_verify() {                # marker: env_verify_done
       # as a fresh foreign one and retry steps for no reason.
       RESTART_EPOCH=$(restart_epoch "$SOURCE_REPO")
       export RESTART_EPOCH
-      _env_verify_browser_run
+      _env_verify_agent_run
     else
       # env_remediate is a no-op (rc 1, no broadcast) when AUTOPILOT_ENV_RESTART_CMD
       # is unset, so the classic behavior lands here unchanged.

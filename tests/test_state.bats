@@ -66,6 +66,39 @@ teardown() {
   [ "$val" = "TRA-550" ]
 }
 
+@test "managed invocation settings persist and restore from run state" {
+  export AUTOPILOT_MODE=full AUTOPILOT_VERIFY=light
+  export AUTOPILOT_DEFAULT_ACTION=preview AUTOPILOT_TEST_CONCURRENCY=3
+  state_run_settings_persist
+  jq -e '.run == {mode:"full",verify:"light",default_action:"preview",test_concurrency:3}' \
+    "$WT/.autopilot/state.json" >/dev/null
+
+  export AUTOPILOT_MODE=interactive AUTOPILOT_VERIFY=off
+  export AUTOPILOT_DEFAULT_ACTION=hold AUTOPILOT_TEST_CONCURRENCY=1
+  state_run_settings_restore
+  [ "$AUTOPILOT_MODE" = "full" ]
+  [ "$AUTOPILOT_VERIFY" = "light" ]
+  [ "$AUTOPILOT_DEFAULT_ACTION" = "preview" ]
+  [ "$AUTOPILOT_TEST_CONCURRENCY" = "3" ]
+}
+
+@test "factory identity and project brief persist across managed child verbs" {
+  export AUTOPILOT_MODE=full AUTOPILOT_VERIFY=light
+  export AUTOPILOT_DEFAULT_ACTION=pr AUTOPILOT_TEST_CONCURRENCY=1
+  export AUTOPILOT_FACTORY_MODE=1 AUTOPILOT_FACTORY_ID=project-1
+  export AUTOPILOT_FACTORY_PROJECT_BRIEF=/tmp/factory/project-brief.md
+  state_run_settings_persist
+  jq -e '.run.factory_mode == "1" and .run.factory_id == "project-1"
+         and .run.factory_project_brief == "/tmp/factory/project-brief.md"' \
+    "$WT/.autopilot/state.json" >/dev/null
+
+  unset AUTOPILOT_FACTORY_MODE AUTOPILOT_FACTORY_ID AUTOPILOT_FACTORY_PROJECT_BRIEF
+  state_run_settings_restore
+  [ "$AUTOPILOT_FACTORY_MODE" = 1 ]
+  [ "$AUTOPILOT_FACTORY_ID" = project-1 ]
+  [ "$AUTOPILOT_FACTORY_PROJECT_BRIEF" = /tmp/factory/project-brief.md ]
+}
+
 @test "state_total_cost starts at 0" {
   run state_total_cost
   [ "$output" = "0" ]

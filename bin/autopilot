@@ -24,6 +24,8 @@ source "$AUTOPILOT_ROOT/lib/state.sh"
 source "$AUTOPILOT_ROOT/lib/linear.sh"
 # shellcheck source=../lib/plan.sh
 source "$AUTOPILOT_ROOT/lib/plan.sh"
+# shellcheck source=../lib/codex.sh
+source "$AUTOPILOT_ROOT/lib/codex.sh"
 # shellcheck source=../lib/agent.sh
 source "$AUTOPILOT_ROOT/lib/agent.sh"
 # shellcheck source=../lib/checkpoint.sh
@@ -48,6 +50,7 @@ source "$AUTOPILOT_ROOT/lib/verbs.sh"
 usage() {
   cat <<EOF
 Usage: autopilot [--interactive | --full] [--verify | --verify=full] [--managed] <linear-url-or-id | plan-file.md>
+       autopilot factory <start|status|tick|pause|resume|retry|stop> ...
 
 Runs the ralph-loop from worktree creation through merge. Resumable: re-run to
 continue from the last completed phase.
@@ -67,17 +70,16 @@ Modes:
   --full                    No checkpoints. Auto-approves plan; takes
                             AUTOPILOT_DEFAULT_ACTION (default 'pr') after review.
   --verify                  Light verify (default). After review: compose+harden
-                            a test plan, merge the branch into LOCAL main
-                            (guarded, WIP-safe, serialized across instances),
-                            health-check your /dev-setup env, and run
-                            agent-browser / API scenarios through the plan.
-                            Skips AUTOPILOT_VERIFY_CMD on the merged main.
-                            Needs AUTOPILOT_HEALTHCHECK + APP_URL.
-  --verify=full             Light plus the AUTOPILOT_VERIFY_CMD gate on the
-                            merged main (typecheck/lint/test) before the env
-                            health-check + browser run; a failing gate rolls the
-                            merge back. In full RUN mode both flavors assume the
-                            env is already running (no reload prompt).
+                            a test plan, classify the smallest useful runtime,
+                            start only those client/server processes from the
+                            ticket worktree on isolated ports, and run browser,
+                            API, or command scenarios. Verification never merges;
+                            the normal delivery choice still follows.
+  --verify=full             Integration verify: guarded merge into LOCAL main,
+                            AUTOPILOT_VERIFY_CMD, then attached-env health-check
+                            + browser/API run. A failing gate rolls the merge
+                            back. In full RUN mode it assumes the env is already
+                            running (no reload prompt).
   --managed                 Managed mode: create the worktree, then hand the run
                             to ONE headless master session that drives every
                             phase through the verbs below (status → step →
@@ -97,6 +99,7 @@ Env vars (see .autopilotrc.example):
   AUTOPILOT_AGENT_CMD       Default: claude -p ...
   AUTOPILOT_MODEL           Default: claude-opus-4-8
   AUTOPILOT_MASTER_MODEL    --managed master's model (default: AUTOPILOT_MODEL_REVIEW)
+  AUTOPILOT_TEST_CONCURRENCY Managed Codex local test ceiling (default: 2)
   AUTOPILOT_VERIFY_CMD      Default: make check test
   AUTOPILOT_SETUP_CMD       Default: (none)
   AUTOPILOT_SYMLINKS        Newline-separated paths to symlink from source repo
@@ -104,18 +107,46 @@ Env vars (see .autopilotrc.example):
 Prerequisite: the agent referenced by AUTOPILOT_AGENT_CMD must have a Linear
 MCP server installed and authenticated.
 
+Factory:
+  Project-level orchestration is delegated to autopilot-pipeline's durable
+  factory supervisor. Set AUTOPILOT_FACTORY_BIN when it is installed outside
+  the sibling source layout.
+
 Verbs (managed-master control surface — see lib/verbs.sh):
   autopilot step <phase> [--ticket X] [--note "…"]   run exactly one phase
   autopilot status [--ticket X]                      run state, compact JSON
   autopilot report <phase> [--ticket X]              last report line of a phase
   autopilot next [--ticket X]                        next phase name
+  autopilot runtime-context [--ticket X]             changed files + relevant package scripts
+  autopilot runtime-port [--ticket X]                allocate an unused loopback port
+  autopilot runtime-start <name> --ticket X --cwd <path> --url <url> --command <cmd>
+                                                      start + record a managed service
+  autopilot runtime-stop [--ticket X]                stop managed services safely
 EOF
 }
+
+# Project factory: dispatch before the ticket flag loop. Keep the multi-ticket
+# scheduler in autopilot-pipeline while exposing one coherent `autopilot` UX.
+if [[ "${1:-}" == "factory" ]]; then
+  shift
+  FACTORY_BIN="${AUTOPILOT_FACTORY_BIN:-}"
+  if [[ -z "$FACTORY_BIN" ]] && command -v autopilot-factory >/dev/null 2>&1; then
+    FACTORY_BIN=$(command -v autopilot-factory)
+  fi
+  if [[ -z "$FACTORY_BIN" && -x "$AUTOPILOT_ROOT/../autopilot-pipeline/bin/factory.sh" ]]; then
+    FACTORY_BIN="$AUTOPILOT_ROOT/../autopilot-pipeline/bin/factory.sh"
+  fi
+  [[ -n "$FACTORY_BIN" && -x "$FACTORY_BIN" ]] || {
+    log_err "Factory supervisor not found. Install autopilot-pipeline or set AUTOPILOT_FACTORY_BIN=/path/to/factory.sh"
+    exit 69
+  }
+  exec "$FACTORY_BIN" "$@"
+fi
 
 # Managed-master verbs: hand off BEFORE the flag loop and exit — a verb must
 # never fall through to the classic pipeline below.
 case "${1:-}" in
-  step|status|report|next)
+  step|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop)
     verb_main "$@"
     exit $?
     ;;
@@ -149,15 +180,15 @@ export AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION
 log_info "Mode: $AUTOPILOT_MODE"
 
 # --verify works in both modes. Light (default) never touches the source repo's
-# git state — it tests whatever the dev env is serving. Full merges into local
-# main first; in full RUN mode there's no human to reload the env, so it assumes
-# the env is already up (and hot-reloads) — warn about that expectation up front.
+# git state or shared env — it launches the minimum runtime from the worktree.
+# Full merges into local main first; in full RUN mode there's no human to reload
+# the env, so it assumes the env is already up (and hot-reloads).
 if verify_enabled; then
   if verify_full; then
     [[ "$AUTOPILOT_MODE" == "full" ]] \
       && log_warn "--verify=full in full mode: your /dev-setup env must already be running and serving local main (no reload prompt). It will still merge into local main and health-check before the browser run."
   else
-    log_info "Light verify: test plan → guarded merge into local main → agent-browser/API run. AUTOPILOT_VERIFY_CMD is skipped (--verify=full adds it)."
+    log_info "Light verify: test plan → isolated worktree runtime → browser/API/command run. No merge or push during verification."
   fi
 fi
 
@@ -203,12 +234,14 @@ export TICKET SLUG PROJECT WT TICKET_LC
 state_write_last_wt "$WT"
 
 set_term_title "$TICKET"
-# On any exit (success, failure, or interrupt) record run metrics — best-effort.
-trap 'restart_ready "$SOURCE_REPO"; verify_lock_release_if_held; set_term_title "$TICKET · done"; metrics_emit "$WT"' EXIT
+# On any exit (success, failure, or interrupt) stop only this run's recorded
+# step/runtime process trees, then record metrics — best-effort. The step lease
+# is what prevents a yielded Codex tool call from surviving into a retry.
+trap 'if [[ "${_MANAGED_SESSION_LEASE_OWNED:-0}" -eq 1 ]]; then step_lease_stop "$WT" >/dev/null 2>&1 || true; fi; managed_session_lease_release >/dev/null 2>&1 || true; managed_runtime_stop_all "$WT" >/dev/null 2>&1 || true; if verify_full; then restart_ready "$SOURCE_REPO"; fi; verify_lock_release_if_held; set_term_title "$TICKET · done"; metrics_emit "$WT"' EXIT
 # A Ctrl-C (or kill) must abort the run WITHOUT advancing state. Without this,
 # the agent CLI catches SIGINT and exits 0, which would otherwise look like a
 # successful phase and get marked done — silently skipping real work on resume.
-trap 'verify_lock_release_if_held; log_err "Interrupted — stopping. State not advanced; re-run to resume this phase."; exit 130' INT TERM
+trap 'if [[ "${_MANAGED_SESSION_LEASE_OWNED:-0}" -eq 1 ]]; then step_lease_stop "$WT" >/dev/null 2>&1 || true; fi; managed_session_lease_release >/dev/null 2>&1 || true; verify_lock_release_if_held; log_err "Interrupted — stopping. State not advanced; re-run to resume this phase."; exit 130' INT TERM
 
 DATE=$(date -u +%F)
 export DATE
@@ -226,12 +259,21 @@ if [[ "$MANAGED" -eq 1 ]]; then
   else
     step_worktree
   fi
+  if managed_session_lease_acquire; then
+    :
+  else
+    SESSION_LEASE_RC=$?
+    if [[ "$SESSION_LEASE_RC" -eq 3 ]]; then
+      log_err "A managed master is already running for $TICKET. Use 'autopilot status --ticket $TICKET' instead of launching a duplicate."
+      exit 3
+    fi
+    log_err "Could not acquire the managed-session lease at $(managed_session_lease_dir "$WT")"
+    exit 1
+  fi
+  state_run_settings_persist \
+    || { log_err "Could not persist managed invocation settings in $WT/.autopilot/state.json"; exit 1; }
   [[ "$AUTOPILOT_MODE" == "full" ]] \
     || log_warn "--managed in interactive mode: the 03/07 checkpoints must reach a live tty; for headless runs use --full."
-  # Permit but flag: the master command derivation drops the claude-only
-  # BASH_*_TIMEOUT_MS prefix and --max-turns backstop under codex.
-  [[ "${AUTOPILOT_AGENT:-claude}" != "codex" ]] \
-    || log_warn "managed mode on codex is experimental — Bash timeout guardrails are Claude-specific"
   log_info "Managed mode: launching the master session (log: $WT/.autopilot/logs/00-master.log)"
   # No automatic retry: a nonzero master is blocked/escalated — surface it.
   run_phase 00-master master || {
@@ -266,8 +308,9 @@ else
   step_review_approved
 
   # --verify pipeline (opt-in; interactive or full): compose+harden a test plan,
-  # merge into LOCAL main (guarded), health-check the attached dev env, drive
-  # agent-browser through the plan — then fall through to the PR step. See
+  # use an isolated worktree runtime (light) or merge into LOCAL main and
+  # health-check the attached dev env (full), then drive the plan and fall
+  # through to the configured delivery step. See
   # docs/plans/2026-07-27-*.
   if verify_enabled; then
     step_test_plan

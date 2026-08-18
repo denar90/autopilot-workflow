@@ -1,15 +1,200 @@
 #!/usr/bin/env bash
-# --verify pipeline helpers: agent-browser gate, dev-env health-check, and the
-# guarded merge of the feature branch into LOCAL main. The merge is WIP-safe:
+# --verify=full integration helpers: dev-env health-check and the guarded merge
+# of the feature branch into LOCAL main. The merge is WIP-safe:
 # it runs in-place over a dirty tree, and git itself refuses (changing nothing)
 # when WIP overlaps files the merge would touch. Requires lib/ui.sh and
 # lib/config.sh (default_branch). See docs/plans/2026-07-27-*.
 
-# browser_available — true when AUTOPILOT_BROWSER_CMD is set and its binary (the
-# first word) resolves on PATH. Like codex_available, an empty value disables it.
+# Legacy capability probe retained for callers that source this library. The
+# pipeline no longer uses it as a phase gate: agents may have browser skills/MCPs,
+# and command/API-only runtime plans do not need a browser binary.
 browser_available() {
   [[ -n "${AUTOPILOT_BROWSER_CMD:-}" ]] || return 1
   command -v "${AUTOPILOT_BROWSER_CMD%% *}" >/dev/null 2>&1
+}
+
+# ---- managed-master runtime ownership -------------------------------------
+# The managed master discovers project commands agentically, but delegates the
+# unsafe mechanics (detaching, recording process identity, and cleanup) to these
+# helpers. Normally a PID is acted on only while its `ps` start token still
+# matches. Sandboxes that deny `ps` use a six-hour, kill-0 fallback lease so
+# cleanup remains possible without trusting an old manifest indefinitely.
+
+managed_runtime_file() { printf '%s\n' "$1/.autopilot/runtime/managed-runtime.json"; }
+
+_managed_runtime_start_token() {
+  local token
+  token=$(ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+  if [[ -n "$token" ]]; then
+    printf '%s\n' "$token"
+  elif kill -0 "$1" 2>/dev/null; then
+    # Restricted sandboxes can allow kill -0 while denying ps. Bound this
+    # weaker fallback by age in _managed_runtime_identity_matches.
+    printf 'pid-only:%s\n' "$(date +%s)"
+  fi
+}
+
+_managed_runtime_identity_matches() {
+  local pid="$1" token="$2" current started now age
+  _managed_runtime_pid_valid "$pid" || return 1
+  case "$token" in
+    pid-only:*)
+      started=${token#pid-only:}
+      case "$started" in ''|*[!0-9]*) return 1 ;; esac
+      now=$(date +%s); age=$((now - started))
+      [[ "$age" -ge 0 && "$age" -le 21600 ]] || return 1
+      kill -0 "$pid" 2>/dev/null
+      ;;
+    *)
+      current=$(ps -p "$pid" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+      [[ -n "$current" && "$current" == "$token" ]]
+      ;;
+  esac
+}
+
+_managed_runtime_pid_valid() {
+  case "$1" in ''|0|1|*[!0-9]*) return 1 ;; esac
+  [[ "$1" -gt 1 ]]
+}
+
+_managed_runtime_signal_tree() {
+  local pid="$1" signal="$2" child
+  _managed_runtime_pid_valid "$pid" || return 1
+  if command -v pgrep >/dev/null 2>&1; then
+    for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+      _managed_runtime_signal_tree "$child" "$signal" || true
+    done
+  fi
+  kill "-$signal" "$pid" 2>/dev/null || true
+}
+
+# managed_runtime_stop_all <worktree> — stop only recorded, identity-matching
+# process trees; then mark the lease closed. Safe as an EXIT-trap backstop.
+managed_runtime_stop_all() {
+  local wt="$1" file pid token tmp had=0
+  file=$(managed_runtime_file "$wt")
+  [[ -f "$file" ]] || return 0
+  while IFS=$'\t' read -r pid token; do
+    _managed_runtime_pid_valid "$pid" || continue
+    [[ -n "$token" ]] || continue
+    _managed_runtime_identity_matches "$pid" "$token" || continue
+    _managed_runtime_signal_tree "$pid" TERM
+    had=1
+  done <<< "$(jq -r '.services[]? | select(.status == "running") | [.pid, .start_token] | @tsv' "$file" 2>/dev/null || true)"
+  [[ "$had" -eq 0 ]] || sleep 1
+  while IFS=$'\t' read -r pid token; do
+    _managed_runtime_pid_valid "$pid" || continue
+    _managed_runtime_identity_matches "$pid" "$token" || continue
+    _managed_runtime_signal_tree "$pid" KILL
+  done <<< "$(jq -r '.services[]? | select(.status == "running") | [.pid, .start_token] | @tsv' "$file" 2>/dev/null || true)"
+  tmp="$file.tmp.$$"
+  if jq --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '.status = "stopped" | .stopped_at = $ts |
+       .services |= map(if .status == "running" then .status = "stopped" else . end)' \
+      "$file" > "$tmp" 2>/dev/null; then
+    mv "$tmp" "$file"
+  else
+    rm -f "$tmp"
+  fi
+}
+
+# managed_runtime_free_port — print an unused loopback port. The usual close→bind
+# race still exists, so callers start immediately and retry with a fresh port if
+# the project reports EADDRINUSE.
+managed_runtime_free_port() {
+  local port attempt=0
+  if command -v python3 >/dev/null 2>&1; then
+    if port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()' 2>/dev/null); then
+      printf '%s\n' "$port"
+      return 0
+    fi
+  fi
+  if command -v node >/dev/null 2>&1; then
+    if port=$(node -e 'const s=require("net").createServer();s.on("error",()=>process.exit(1));s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})' 2>/dev/null); then
+      printf '%s\n' "$port"
+      return 0
+    fi
+  fi
+  while [[ "$attempt" -lt 200 ]]; do
+    port=$((20000 + (($$ + attempt * 7919) % 30000)))
+    if ! (echo >/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+      printf '%s\n' "$port"
+      return 0
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+# managed_runtime_start <wt> <name> <cwd-rel> <url> <command-string>
+# Starts exactly the command the master discovered from project docs/manifests.
+# The command is not configuration: it is a per-run agent decision. stdout is a
+# compact service JSON object suitable for the runtime-start verb.
+managed_runtime_start() {
+  local wt="$1" name="$2" cwd_rel="$3" url="$4" cmd="$5"
+  local wt_real run_cwd dir file log pidfile pid token tries=0 tmp service base
+  local existing ep et
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] \
+    || { log_err "runtime-start: name must use letters, digits, dot, underscore, or dash"; return 2; }
+  [[ -n "$cmd" ]] || { log_err "runtime-start: command is empty"; return 2; }
+  wt_real=$(cd "$wt" 2>/dev/null && pwd -P) || return 1
+  run_cwd=$(cd "$wt/${cwd_rel:-.}" 2>/dev/null && pwd -P) \
+    || { log_err "runtime-start: cwd not found under worktree: ${cwd_rel:-.}"; return 1; }
+  case "$run_cwd/" in "$wt_real/"*) ;; *) log_err "runtime-start: cwd escapes the worktree"; return 1 ;; esac
+  dir="$wt/.autopilot/runtime"
+  mkdir -p "$dir"
+  file=$(managed_runtime_file "$wt")
+  log="$dir/$name.log"
+  pidfile="$dir/.$name.pid.$$"
+  existing=$(jq -r --arg name "$name" \
+    '.services[]? | select(.name == $name and .status == "running") |
+     [.pid, .start_token] | @tsv' "$file" 2>/dev/null | tail -n 1 || true)
+  if [[ -n "$existing" ]]; then
+    ep=${existing%%$'\t'*}; et=${existing#*$'\t'}
+    if _managed_runtime_identity_matches "$ep" "$et"; then
+      log_err "runtime-start: service '$name' is already running (pid $ep); stop the managed runtime first"
+      return 1
+    fi
+  fi
+  (
+    cd "$run_cwd" || exit 1
+    nohup bash -lc "exec $cmd" > "$log" 2>&1 < /dev/null &
+    printf '%s\n' "$!" > "$pidfile"
+  ) || { rm -f "$pidfile"; return 1; }
+  pid=$(sed -n 1p "$pidfile" 2>/dev/null || true)
+  rm -f "$pidfile"
+  _managed_runtime_pid_valid "$pid" || { log_err "runtime-start: failed to capture pid"; return 1; }
+  token=$(_managed_runtime_start_token "$pid")
+  while [[ -z "$token" && "$tries" -lt 20 ]]; do
+    sleep 0.1; tries=$((tries + 1)); token=$(_managed_runtime_start_token "$pid")
+  done
+  if [[ -z "$token" ]]; then
+    log_err "runtime-start: '$name' exited during startup; log: $log"
+    return 1
+  fi
+  service=$(jq -nc --arg name "$name" --argjson pid "$pid" --arg token "$token" \
+    --arg cwd "${cwd_rel:-.}" --arg url "$url" --arg command "$cmd" \
+    --arg log ".autopilot/runtime/$name.log" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{name:$name,pid:$pid,start_token:$token,cwd:$cwd,url:(if $url=="" then null else $url end),
+      command:$command,log:$log,status:"running",started_at:$ts}') || return 1
+  if [[ -f "$file" ]] && jq -e . "$file" >/dev/null 2>&1; then
+    base=$(cat "$file")
+  else
+    base='{"owner":"managed-master","status":"running","services":[]}'
+  fi
+  tmp="$file.tmp.$$"
+  if jq -n --argjson base "$base" --argjson service "$service" \
+      '$base | .owner="managed-master" | .status="running" | .stopped_at=null |
+       .services = ([.services[]? | select(.name != $service.name)] + [$service])' \
+      > "$tmp"; then
+    mv "$tmp" "$file"
+  else
+      rm -f "$tmp"
+      _managed_runtime_identity_matches "$pid" "$token" \
+        && _managed_runtime_signal_tree "$pid" TERM
+      return 1
+  fi
+  printf '%s\n' "$service"
 }
 
 # env_healthy — run AUTOPILOT_HEALTHCHECK (a command that exits 0 when the attached

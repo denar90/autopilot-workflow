@@ -18,6 +18,68 @@ state_set() {
   mv "$tmp" "$(_state_file)"
 }
 
+# Persist the invocation controls that managed child verbs must inherit. A
+# Codex tool call may be resumed in a fresh/clean process environment; relying
+# only on exported variables made `--verify` silently become `off` and lost the
+# user's delivery/resource choices. The launcher refreshes this object before
+# every managed master starts, so an intentional resume with different flags is
+# reflected immediately.
+state_run_settings_persist() {
+  local sf tmp
+  sf=$(_state_file)
+  [[ -f "$sf" ]] || return 1
+  tmp=$(mktemp)
+  jq \
+    --arg mode "${AUTOPILOT_MODE:-interactive}" \
+    --arg verify "${AUTOPILOT_VERIFY:-off}" \
+    --arg action "${AUTOPILOT_DEFAULT_ACTION:-pr}" \
+    --arg factory_mode "${AUTOPILOT_FACTORY_MODE:-}" \
+    --arg factory_id "${AUTOPILOT_FACTORY_ID:-}" \
+    --arg factory_brief "${AUTOPILOT_FACTORY_PROJECT_BRIEF:-}" \
+    --argjson concurrency "${AUTOPILOT_TEST_CONCURRENCY:-2}" \
+    '.run = {
+       mode: $mode,
+       verify: $verify,
+       default_action: $action,
+       test_concurrency: $concurrency
+     }
+     | if $factory_mode == "" then . else
+         .run += {
+           factory_mode: $factory_mode,
+           factory_id: $factory_id,
+           factory_project_brief: $factory_brief
+         }
+       end' "$sf" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$sf"
+}
+
+# Restore persisted invocation controls after verb_main resolves its worktree.
+# State is authoritative for a live managed run; the top-level launcher writes
+# it from CLI/env immediately before starting the master.
+state_run_settings_restore() {
+  local sf line mode verify action concurrency factory_mode factory_id factory_brief
+  sf=$(_state_file)
+  [[ -f "$sf" ]] || return 0
+  line=$(jq -r '[.run.mode // "", .run.verify // "", .run.default_action // "", (.run.test_concurrency // "" | tostring)] | @tsv' "$sf" 2>/dev/null) \
+    || return 0
+  IFS=$'\t' read -r mode verify action concurrency <<< "$line"
+  [[ -n "$mode" ]] && AUTOPILOT_MODE="$mode"
+  [[ -n "$verify" ]] && AUTOPILOT_VERIFY="$verify"
+  [[ -n "$action" ]] && AUTOPILOT_DEFAULT_ACTION="$action"
+  case "$concurrency" in
+    ''|*[!0-9]*|0) ;;
+    *) AUTOPILOT_TEST_CONCURRENCY="$concurrency" ;;
+  esac
+  factory_mode=$(jq -r '.run.factory_mode // empty' "$sf" 2>/dev/null) || factory_mode=""
+  factory_id=$(jq -r '.run.factory_id // empty' "$sf" 2>/dev/null) || factory_id=""
+  factory_brief=$(jq -r '.run.factory_project_brief // empty' "$sf" 2>/dev/null) || factory_brief=""
+  [[ -n "$factory_mode" ]] && AUTOPILOT_FACTORY_MODE="$factory_mode"
+  [[ -n "$factory_id" ]] && AUTOPILOT_FACTORY_ID="$factory_id"
+  [[ -n "$factory_brief" ]] && AUTOPILOT_FACTORY_PROJECT_BRIEF="$factory_brief"
+  export AUTOPILOT_MODE AUTOPILOT_VERIFY AUTOPILOT_DEFAULT_ACTION AUTOPILOT_TEST_CONCURRENCY
+  export AUTOPILOT_FACTORY_MODE AUTOPILOT_FACTORY_ID AUTOPILOT_FACTORY_PROJECT_BRIEF
+}
+
 mark_phase() {
   local phase="$1"
   phase_index "$phase" >/dev/null || return 1

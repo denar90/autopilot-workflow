@@ -12,12 +12,28 @@
 # LINEAR_API_KEY="lin_api_xxxxxxxx"
 
 # Which CLI runs the phases: claude (default) or codex. Anything else falls back
-# to claude. With codex, all three profiles (primary/review/master) become
-# `codex exec --json --sandbox $AUTOPILOT_CODEX_SANDBOX` invocations, the
-# claude-* model defaults below are ignored (see AUTOPILOT_CODEX_MODEL), inline
-# review is pinned to phased, and the cross-review seam inverts to claude (see
-# AUTOPILOT_CODEX_CMD).
+# to claude. Codex defaults to the built-in balanced phase matrix below; its
+# CLI model/config flags override ~/.codex model defaults while existing
+# MCP/plugin configuration remains enabled. Claude behavior is unchanged.
 # : "${AUTOPILOT_AGENT:=codex}"
+
+# Built-in Codex phase routing. balanced is the zero-configuration default:
+# Sol/high research+plan+implementation and high-risk review/fixing;
+# Terra bounded review/visual/test phases and research helpers; Luna master.
+# It also caps research at two Terra helpers and disables fan-out elsewhere.
+# `custom`/`legacy` restores the historical AUTOPILOT_AGENT_CMD* command path.
+# Explicit legacy command/model overrides select custom automatically unless
+# this variable is pinned to balanced.
+# : "${AUTOPILOT_CODEX_PRESET:=balanced}"
+# : "${AUTOPILOT_CODEX_SOL_MODEL:=gpt-5.6-sol}"
+# : "${AUTOPILOT_CODEX_TERRA_MODEL:=gpt-5.6-terra}"
+# : "${AUTOPILOT_CODEX_LUNA_MODEL:=gpt-5.6-luna}"
+
+# Managed Codex validation ceiling for a developer laptop (clamped 1-8).
+# Autopilot passes this to Turbo/Vitest/affected-test wrappers and tells worker
+# agents to use matching --concurrency/--maxWorkers flags, including for Jest.
+# It does not change the Claude command path.
+# : "${AUTOPILOT_TEST_CONCURRENCY:=2}"
 
 # Codex sandbox. Default danger-full-access = parity with the claude path's
 # bypassPermissions. workspace-write has NO NETWORK: browser-verify can't reach
@@ -25,10 +41,9 @@
 # fetch docs. Opt in only if you accept those limits.
 # : "${AUTOPILOT_CODEX_SANDBOX:=workspace-write}"
 
-# Model for codex-agent commands. Empty (default) omits --model so codex uses
-# its own configured default (~/.codex/config.toml). Only consulted while the
-# AUTOPILOT_MODEL* vars still hold claude-* names; a non-claude AUTOPILOT_MODEL
-# (e.g. gpt-…) passes through directly instead.
+# Legacy single-model override. Setting it selects the custom command path
+# unless AUTOPILOT_CODEX_PRESET=balanced is explicit. Prefer the tier variables
+# above for the built-in matrix.
 # : "${AUTOPILOT_CODEX_MODEL:=gpt-5.5}"
 
 # Codex pricing, USD per MILLION tokens (input / output). codex --json reports
@@ -54,14 +69,37 @@
 : "${AUTOPILOT_MODEL_REVIEW:=claude-opus-4-8}"
 : "${AUTOPILOT_AGENT_CMD_REVIEW:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}"
 
+# Research + plan (02/03). These read and summarize rather than author code, so
+# they track the review tier unless pinned.
+: "${AUTOPILOT_MODEL_RESEARCH:=$AUTOPILOT_MODEL_REVIEW}"
+
+# Reasoning effort per profile: low|medium|high|xhigh|max. Empty omits --effort
+# and leaves the CLI default (xhigh). Research and the --managed master are
+# discovery-and-dispatch work, where xhigh buys little, so they default to medium.
+# Claude only — codex effort lives in its own per-phase matrix (lib/codex.sh).
+: "${AUTOPILOT_EFFORT:=}"
+: "${AUTOPILOT_EFFORT_REVIEW:=}"
+: "${AUTOPILOT_EFFORT_RESEARCH:=medium}"
+: "${AUTOPILOT_EFFORT_MASTER:=medium}"
+
+# Research fan-out. The 02-research phase spawns three subagents in parallel, and
+# left on the primary model they dominate the phase: measured on one real ticket,
+# they were 84% of its token traffic doing nothing but Glob/Grep/Read. Locating
+# files is haiku work; extracting snippets and conventions is sonnet work.
+# Passed as `claude --agents`, which also overrides same-named plugin agents.
+: "${AUTOPILOT_RESEARCH_LOCATOR_MODEL:=haiku}"
+: "${AUTOPILOT_RESEARCH_ANALYST_MODEL:=sonnet}"
+# Set AUTOPILOT_RESEARCH_AGENTS="" to pass no --agents (the phase then uses
+# whatever agent types your harness already provides), or to your own JSON to
+# redefine the fan-out entirely.
+
 # Cross-review agent (a second model that reviews after the primary agent's
 # reviewer/adversary, before the fixer). Runs every review cycle. Stdin = prompt.
 # Leave empty to disable even when the binary is installed; skipped automatically
 # if it isn't on PATH. The variable name is historical — it holds whatever the
-# CROSS profile runs: codex under the default claude agent, and under
-# AUTOPILOT_AGENT=codex it inverts to a claude invocation for independence
-# (empty when claude isn't on PATH). `--json` (codex) / `--output-format=
-# stream-json` (claude) keep the stream renderable by autopilot's filters.
+# CROSS profile runs. Under the balanced Codex preset it defaults empty so the
+# pipeline remains pure Codex; an explicit value is still honored. `--json`
+# keeps the stream renderable by autopilot's filters.
 # : "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
 
 # Files to symlink from the source repo into the worktree on creation.
@@ -73,7 +111,14 @@ AUTOPILOT_SYMLINKS=".env
 AUTOPILOT_SETUP_CMD="pnpm install && pnpm prisma generate"
 
 # Verification command run at end of implement and after each fixer cycle.
-AUTOPILOT_VERIFY_CMD="make check test"
+# Verification command. Leave EMPTY (default) and each phase derives it from
+# this repo — agent docs (CLAUDE.md/AGENTS.md), README/CONTRIBUTING, then
+# package.json scripts / Makefile / justfile / Cargo.toml — choosing the
+# narrowest check that covers the diff (typecheck + lint + unit/affected), never
+# a repo-wide e2e suite. Pin it only when you want one exact command, or when
+# --verify=full must gate the merged local main (that gate is bash, not an
+# agent: with this empty it skips with a warning).
+AUTOPILOT_VERIFY_CMD=""
 
 # Run mode: 'interactive' (default) or 'full'. CLI --full / --interactive overrides this.
 : "${AUTOPILOT_MODE:=interactive}"
@@ -102,18 +147,20 @@ AUTOPILOT_VERIFY_CMD="make check test"
 AUTOPILOT_METRICS_SINK=""
 
 # --verify pipeline (also toggled by the --verify flag; works with --interactive
-# and --full). After review: compose+harden a test plan, merge into LOCAL main
-# (guarded, never pushed), health-check your /dev-setup env, and run agent-browser
-# through the plan before PR. In --full it assumes the env is already running.
+# and --full). Bare --verify runs the smallest agent-selected runtime directly
+# from the ticket worktree on isolated ports — no local-main merge and no shared
+# Docker env. --verify=full keeps the guarded local-main merge, verify gate, and
+# attached /dev-setup environment path. Neither verification mode pushes.
 : "${AUTOPILOT_VERIFY:=off}"
-# Command that exits 0 when your attached dev env is up (required by --verify):
+# Full mode only: command that exits 0 when your attached dev env is up:
 AUTOPILOT_HEALTHCHECK=""   # e.g. "curl -fsS localhost:3000/health && curl -fsS localhost:4000/health"
-# Opt-in env remediation: restarts the dev env when the health check fails — run at
-# most once per env-verify attempt, wrapped in the restart broadcast (announce→ready).
+# Full mode only, opt-in: restart the attached env when the health check fails —
+# run at most once per attempt, wrapped in the restart broadcast (announce→ready).
 AUTOPILOT_ENV_RESTART_CMD=""   # e.g. "docker compose -f ~/app/compose.yml restart web"
-# Seconds to poll the health check after the restart command (non-numeric/0 → 120):
+# Full mode: seconds to poll after the restart command (non-numeric/0 → 120):
 : "${AUTOPILOT_ENV_RESTART_WAIT:=120}"
-# Base URL agent-browser drives, and the browser CLI itself:
+# Full: attached-env URL. Light: optional hint (the agent normally chooses an
+# unused loopback port). Browser CLI is a fallback when no browser skill/MCP exists.
 AUTOPILOT_APP_URL=""       # e.g. "http://localhost:3000"
 : "${AUTOPILOT_BROWSER_CMD:=agent-browser}"
 
@@ -122,6 +169,7 @@ AUTOPILOT_APP_URL=""       # e.g. "http://localhost:3000"
 # verify; off = never run the phase.
 : "${AUTOPILOT_VISUAL:=auto}"
 
-# How the visual-verify phase launches the app. Leave empty to let the agent use
-# the project's run skill / dev script; or set an explicit command.
+# Preferred command for visual verification and the isolated light runtime.
+# Leave empty to let the agent select a supported project command from the diff
+# and repo instructions; it will still start only the services the check needs.
 AUTOPILOT_APP_CMD=""

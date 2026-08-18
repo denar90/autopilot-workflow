@@ -78,7 +78,7 @@ EOF
 # pure pieces (plan_slug, plan_branch_name, plan_seed_worktree) carry the coverage.
 plan_setup_worktree() {
   local plan_src="$1" source_repo="$2"
-  local slug branch project wt base
+  local slug branch project wt
   slug=$(plan_slug "$plan_src")
   branch=$(plan_branch_name "$slug")
   project=$(cd "$source_repo" && config_project_name)
@@ -93,13 +93,7 @@ plan_setup_worktree() {
   if [[ -d "$WT" ]]; then
     log_warn "Worktree dir already exists — assuming resume; skipping git worktree add"
   else
-    base=$(base_ref "$source_repo")
-    if remote_exists "$source_repo"; then
-      ( cd "$source_repo" && git fetch origin "$(default_branch "$source_repo")" )
-    else
-      log_warn "No 'origin' remote — branching from local '$base'; push/PR will be skipped."
-    fi
-    ( cd "$source_repo" && git worktree add "$WT" -b "$branch" "$base" )
+    worktree_bootstrap_add "$source_repo" "$WT" "$branch" || return 1
   fi
 
   if [[ -n "${AUTOPILOT_SYMLINKS:-}" ]]; then

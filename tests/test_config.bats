@@ -277,6 +277,10 @@ _git_init_on() {
   [[ "$AUTOPILOT_AGENT_CMD" == "codex exec --json --sandbox danger-full-access"* ]]
   [[ "$AUTOPILOT_AGENT_CMD_REVIEW" == "codex exec --json --sandbox danger-full-access"* ]]
   [[ "$AUTOPILOT_AGENT_CMD_MASTER" == "codex exec --json --sandbox danger-full-access"* ]]
+  [ "$AUTOPILOT_CODEX_PRESET" = "balanced" ]
+  [[ "$AUTOPILOT_AGENT_CMD" == *"--model gpt-5.6-sol"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_REVIEW" == *"--model gpt-5.6-terra"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" == *"--model gpt-5.6-luna"* ]]
 }
 
 @test "AUTOPILOT_CODEX_SANDBOX override threads into every codex command" {
@@ -287,14 +291,15 @@ _git_init_on() {
   [[ "$AUTOPILOT_AGENT_CMD_MASTER" == "codex exec --json --sandbox workspace-write"* ]]
 }
 
-@test "AUTOPILOT_AGENT=codex: claude-default model names do not leak into codex commands" {
+@test "AUTOPILOT_AGENT=codex: balanced preset pins its phase-tier models" {
   export AUTOPILOT_AGENT=codex
   config_load
   [[ "$AUTOPILOT_AGENT_CMD" != *claude-* ]]
   [[ "$AUTOPILOT_AGENT_CMD_REVIEW" != *claude-* ]]
   [[ "$AUTOPILOT_AGENT_CMD_MASTER" != *claude-* ]]
-  # AUTOPILOT_CODEX_MODEL defaults empty → --model omitted, codex uses its own default
-  [[ "$AUTOPILOT_AGENT_CMD" != *"--model"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD" == *"--model gpt-5.6-sol"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_REVIEW" == *"--model gpt-5.6-terra"* ]]
+  [[ "$AUTOPILOT_AGENT_CMD_MASTER" == *"--model gpt-5.6-luna"* ]]
 }
 
 @test "AUTOPILOT_AGENT=codex threads AUTOPILOT_CODEX_MODEL into all three commands" {
@@ -325,15 +330,14 @@ _git_init_on() {
   [[ "$AUTOPILOT_AGENT_CMD" == "codex exec"* ]]
 }
 
-@test "AUTOPILOT_AGENT=codex inverts the cross seam to claude when claude is on PATH" {
+@test "AUTOPILOT_AGENT=codex balanced preset never auto-launches claude cross-review" {
   mkdir -p "$TMP/stub"
   printf '#!/bin/sh\nexit 0\n' > "$TMP/stub/claude"
   chmod +x "$TMP/stub/claude"
   export AUTOPILOT_AGENT=codex
   PATH="$TMP/stub:$PATH" config_load
-  [[ "$AUTOPILOT_CODEX_CMD" == "claude -p --output-format=stream-json"* ]]
-  # default review model is a claude-* name → threaded into the cross command
-  [[ "$AUTOPILOT_CODEX_CMD" == *"--model claude-opus-4-8"* ]]
+  [ "$AUTOPILOT_CODEX_PRESET" = "balanced" ]
+  [ -z "$AUTOPILOT_CODEX_CMD" ]
 }
 
 @test "AUTOPILOT_AGENT=codex: non-claude review model does not leak into the claude cross command" {
@@ -404,4 +408,97 @@ RC
   [[ "$output" == *"agent=claude"* ]]         # caller wins
   [[ "$output" == *"model=claude-fable-5"* ]] # caller wins
   [[ "$output" == *"verify=from-rc"* ]]       # untouched rc setting survives
+}
+
+@test "caller command values with quotes stay literal and never cross eval" {
+  cat > .autopilotrc <<'RC'
+AUTOPILOT_AGENT_CMD="from-rc"
+RC
+  value="codex exec --json --label don't-re-eval \$(touch $TMP/must-not-exist)"
+  run env AUTOPILOT_AGENT_CMD="$value" bash -c '
+    cd "$1" || exit 9
+    source "$2"
+    config_load
+    printf "%s" "$AUTOPILOT_AGENT_CMD"
+  ' _ "$TMP" "$LIB_DIR/config.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$value" ]
+  [ ! -e "$TMP/must-not-exist" ]
+}
+
+@test "managed test concurrency defaults to 2 and clamps invalid or excessive values" {
+  ( unset AUTOPILOT_TEST_CONCURRENCY; config_load; [ "$AUTOPILOT_TEST_CONCURRENCY" = "2" ] )
+  ( export AUTOPILOT_TEST_CONCURRENCY=nope; config_load; [ "$AUTOPILOT_TEST_CONCURRENCY" = "2" ] )
+  ( export AUTOPILOT_TEST_CONCURRENCY=99; config_load; [ "$AUTOPILOT_TEST_CONCURRENCY" = "8" ] )
+  ( export AUTOPILOT_TEST_CONCURRENCY=3; config_load; [ "$AUTOPILOT_TEST_CONCURRENCY" = "3" ] )
+}
+
+@test "research profile: model tracks the review tier and carries effort + pinned subagents" {
+  ( unset AUTOPILOT_MODEL_RESEARCH AUTOPILOT_AGENT_CMD_RESEARCH
+    export AUTOPILOT_MODEL_REVIEW=claude-sonnet-5
+    config_load
+    [ "$AUTOPILOT_MODEL_RESEARCH" = "claude-sonnet-5" ]
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--model claude-sonnet-5"* ]]
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--effort medium"* ]]
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--agents "* ]] )
+}
+
+@test "research subagent JSON is valid and pins locator/analyst models" {
+  ( unset AUTOPILOT_RESEARCH_AGENTS
+    config_load
+    printf '%s' "$AUTOPILOT_RESEARCH_AGENTS" | jq -e '
+      (.["ap-locator"].model == "haiku")
+      and (.["ap-patterns"].model == "sonnet")
+      and (.["ap-analyst"].model == "sonnet")' >/dev/null )
+}
+
+@test "research subagent models are overridable and an empty AUTOPILOT_RESEARCH_AGENTS drops --agents" {
+  ( unset AUTOPILOT_RESEARCH_AGENTS
+    export AUTOPILOT_RESEARCH_LOCATOR_MODEL=sonnet AUTOPILOT_RESEARCH_ANALYST_MODEL=claude-opus-5
+    config_load
+    printf '%s' "$AUTOPILOT_RESEARCH_AGENTS" \
+      | jq -e '(.["ap-locator"].model == "sonnet") and (.["ap-analyst"].model == "claude-opus-5")' >/dev/null )
+  # Explicitly empty means "no --agents", not "re-derive the default".
+  ( export AUTOPILOT_RESEARCH_AGENTS=""
+    config_load
+    [ -z "$AUTOPILOT_RESEARCH_AGENTS" ]
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" != *"--agents"* ]] )
+}
+
+@test "the --agents payload survives eval as a single argv word" {
+  ( unset AUTOPILOT_RESEARCH_AGENTS AUTOPILOT_AGENT_CMD_RESEARCH
+    config_load
+    eval "set -- $AUTOPILOT_AGENT_CMD_RESEARCH"
+    # Last word is the JSON blob, intact — not split on its spaces.
+    printf '%s' "${!#}" | jq -e 'has("ap-locator") and has("ap-analyst")' >/dev/null )
+}
+
+@test "effort levels are validated: garbage omits the flag entirely" {
+  ( export AUTOPILOT_EFFORT=xhigh; config_load
+    [[ "$AUTOPILOT_AGENT_CMD" == *"--effort xhigh"* ]] )
+  ( export AUTOPILOT_EFFORT="nope; rm -rf /"; config_load
+    [[ "$AUTOPILOT_AGENT_CMD" != *"--effort"* ]] )
+  # Primary and review default to the CLI's own effort (no flag).
+  ( unset AUTOPILOT_EFFORT AUTOPILOT_EFFORT_REVIEW AUTOPILOT_AGENT_CMD AUTOPILOT_AGENT_CMD_REVIEW
+    config_load
+    [[ "$AUTOPILOT_AGENT_CMD" != *"--effort"* ]]
+    [[ "$AUTOPILOT_AGENT_CMD_REVIEW" != *"--effort"* ]] )
+  ( unset AUTOPILOT_AGENT_CMD_MASTER; config_load
+    [[ "$AUTOPILOT_AGENT_CMD_MASTER" == *"--effort medium"* ]] )
+}
+
+@test "codex research profile stays codex-shaped: no claude --effort or --agents leak" {
+  ( export AUTOPILOT_AGENT=codex
+    unset AUTOPILOT_AGENT_CMD_RESEARCH
+    config_load
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"codex"* ]]
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" != *"--agents"* ]]
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" != *"--effort"* ]] )
+}
+
+@test "an apostrophe in the research agents payload cannot break out of the eval'd word" {
+  ( export AUTOPILOT_RESEARCH_AGENTS='{"ap-x":{"description":"it'"'"'s fine","model":"haiku","prompt":"p"}}'
+    config_load
+    eval "set -- $AUTOPILOT_AGENT_CMD_RESEARCH"
+    printf '%s' "${!#}" | jq -e '.["ap-x"].description == "it'"'"'s fine"' >/dev/null )
 }
