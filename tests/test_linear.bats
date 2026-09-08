@@ -87,3 +87,38 @@ JSON
   run linear_extract_image_urls "$BATS_TEST_TMPDIR/ticket.json"
   [ -z "$output" ]
 }
+
+@test "linear_extract_image_urls also scans comment bodies" {
+  cat > "$BATS_TEST_TMPDIR/ticket.json" <<'JSON'
+{
+  "description": "Original spec, no images. Figma https://www.figma.com/file/xyz",
+  "attachments": {"nodes": []},
+  "comments": {"nodes": [
+    {"body": "Updated mock ![new](https://uploads.linear.app/ghi/jkl/newmock)", "createdAt": "2026-09-01T00:00:00Z"},
+    {"body": "and the error state https://example.com/error.png", "createdAt": "2026-09-02T00:00:00Z"},
+    {"body": "unrelated PR https://github.com/foo/pull/2", "createdAt": "2026-09-03T00:00:00Z"}
+  ]}
+}
+JSON
+  run linear_extract_image_urls "$BATS_TEST_TMPDIR/ticket.json"
+  [ "$status" -eq 0 ]
+  echo "$output" | grep -q 'uploads.linear.app/ghi/jkl/newmock'
+  echo "$output" | grep -q 'example.com/error.png'
+  ! echo "$output" | grep -q 'github.com'
+  ! echo "$output" | grep -q 'figma.com'
+}
+
+@test "linear_extract_image_urls tolerates a ticket with no comments key" {
+  echo '{"description":"See https://example.com/a.png","attachments":{"nodes":[]}}' \
+    > "$BATS_TEST_TMPDIR/ticket.json"
+  run linear_extract_image_urls "$BATS_TEST_TMPDIR/ticket.json"
+  [ "$status" -eq 0 ]
+  echo "$output" | grep -q 'example.com/a.png'
+}
+
+@test "linear API query requests the comment thread oldest-first" {
+  # The fetched schema is the contract prompts/02-research.md and 07a rely on:
+  # a dropped comments field would silently narrow the spec agents see.
+  grep -q 'comments(first:50){nodes{body createdAt user{displayName}}}' \
+    "$LIB_DIR/linear.sh"
+}

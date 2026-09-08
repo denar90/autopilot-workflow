@@ -2,7 +2,12 @@ You are the research agent for ticket {{TICKET}}.
 
 Verify cwd is `{{WT}}`. If not, exit with error.
 
-1. Read `.autopilot/ticket.json` to understand the task.
+1. Read `.autopilot/ticket.json` to understand the task. Read `.comments.nodes`
+   as carefully as `.description` — they are oldest-first, they are part of the
+   spec, and where a comment contradicts the description the **later** text
+   wins. Scope changes, revised acceptance criteria, and "actually do X instead"
+   usually live there. If the thread leaves the requirement genuinely ambiguous,
+   say so explicitly in the Constraints section rather than picking silently.
 2. Spawn three research subagents IN PARALLEL (one message, three Agent calls) —
    use the types `ap-locator`, `ap-patterns`, and `ap-analyst` when your harness
    exposes them, otherwise the nearest locator / pattern-finder / analyzer types

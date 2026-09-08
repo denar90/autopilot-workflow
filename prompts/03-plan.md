@@ -2,7 +2,8 @@ You are the planning agent for ticket {{TICKET}}.
 
 Verify cwd is `{{WT}}`. If not, exit with error.
 
-1. Read `.autopilot/ticket.json` and `.autopilot/research.md`.
+1. Read `.autopilot/ticket.json` (including `.comments.nodes` — later comments
+   supersede the description where they conflict) and `.autopilot/research.md`.
 2. Do NOT spawn research subagents, and do NOT re-explore the codebase — research
    is already done and `research.md` carries the snippets and constraints you
    need. Open a source file only to confirm an exact signature you are about to

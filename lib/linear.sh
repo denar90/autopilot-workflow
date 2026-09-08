@@ -29,12 +29,14 @@ linear_parse_slug() {
 # against whatever workspace the key authorizes, regardless of which workspace
 # the agent's Linear MCP is connected to. Schema matches what
 # prompts/01-worktree-fetch.md documents: identifier, title, description,
-# state, url, team.
+# state, url, team, comments. Comments are fetched because clarifications and
+# revised acceptance criteria routinely land there rather than in the body;
+# oldest-first so a later comment reads as superseding an earlier one.
 linear_fetch_via_api() {
   local ticket="$1" out="$2"
   local body resp tmp
   body=$(jq -n --arg id "$ticket" '{
-    query: "query($id:String!){issue(id:$id){identifier title description url state{name type} team{key name} attachments{nodes{url title}}}}",
+    query: "query($id:String!){issue(id:$id){identifier title description url state{name type} team{key name} attachments{nodes{url title}} comments(first:50){nodes{body createdAt user{displayName}}}}}",
     variables: {id: $id}
   }')
   resp=$(curl -sS --max-time 15 -X POST https://api.linear.app/graphql \
@@ -52,22 +54,31 @@ linear_fetch_via_api() {
     return 1
   fi
 
+  # Sort the thread oldest-first here rather than trusting the connection's
+  # default ordering: every prompt downstream resolves description/comment
+  # conflicts by "later wins", so the order is load-bearing.
   tmp=$(mktemp)
-  echo "$resp" | jq '.data.issue' > "$tmp"
+  echo "$resp" | jq '.data.issue
+    | .comments.nodes = ([(.comments.nodes // [])[]] | sort_by(.createdAt // ""))' \
+    > "$tmp"
   mv -f "$tmp" "$out"
 }
 
 # linear_extract_image_urls <ticket.json>
 # Emit (one per line, deduped) the reference-image URLs for a ticket: images
-# embedded in the description (`uploads.linear.app/...` and any `*.png/jpg/...`
-# links) plus attachment URLs that look like images. Non-image links (Figma,
-# PRs, etc.) are deliberately excluded.
+# embedded in the description or in any comment (`uploads.linear.app/...` and
+# any `*.png/jpg/...` links) plus attachment URLs that look like images.
+# Non-image links (Figma, PRs, etc.) are deliberately excluded. Comments are
+# scanned because a screenshot pasted into the thread is just as much a
+# reference image as one in the body.
 linear_extract_image_urls() {
   local f="$1"
   [[ -f "$f" ]] || return 0
+  local prose
+  prose=$(jq -r '[.description // ""] + [(.comments.nodes // [])[].body // ""] | join("\n")' "$f" 2>/dev/null)
   {
-    jq -r '.description // ""' "$f" | grep -oE 'https://uploads\.linear\.app/[^ )"'"'"']+'
-    jq -r '.description // ""' "$f" | grep -oiE 'https?://[^ )"'"'"']+\.(png|jpe?g|gif|webp)'
+    printf '%s\n' "$prose" | grep -oE 'https://uploads\.linear\.app/[^ )"'"'"']+'
+    printf '%s\n' "$prose" | grep -oiE 'https?://[^ )"'"'"']+\.(png|jpe?g|gif|webp)'
     jq -r '(.attachments.nodes // [])[].url // empty' "$f" 2>/dev/null \
       | grep -oiE 'https?://[^ )"'"'"']+\.(png|jpe?g|gif|webp)'
   } 2>/dev/null | sort -u
