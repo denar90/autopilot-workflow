@@ -123,6 +123,7 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_AGENT` | `claude` | `claude` \| `codex` — which CLI runs the primary/review/master phases (garbage → `claude`). See [Agents](#agents). |
 | `AUTOPILOT_AGENT_CMD` | `claude -p --output-format=stream-json --model $AUTOPILOT_MODEL` | Coding-agent CLI. Reads prompt on stdin. Balanced Codex phases bypass this string and use the safe built-in dispatcher; setting a custom command opts Codex into the legacy/custom path unless the preset is explicitly pinned. |
 | `AUTOPILOT_CODEX_PRESET` | `balanced` under Codex | `balanced`: built-in per-phase models/effort and fan-out limits, persisted per run. `custom`/`legacy`: historical `AUTOPILOT_AGENT_CMD*` behavior. Existing Codex MCP/plugins remain enabled in all modes. |
+| `AUTOPILOT_CODEX_DEEP_MODEL` | `gpt-6-astra` | Premium tier for the context-accumulating phases (`03-plan`, `04-implement`, `05c-fixer`). Set it to `$AUTOPILOT_CODEX_SOL_MODEL` to opt out. |
 | `AUTOPILOT_CODEX_SOL_MODEL` / `_TERRA_MODEL` / `_LUNA_MODEL` | `gpt-5.6-sol` / `gpt-5.6-terra` / `gpt-5.6-luna` | Models used by the balanced phase matrix. |
 | `AUTOPILOT_TEST_CONCURRENCY` | `2` | Managed Codex laptop ceiling (clamped 1–8). Passed to Turbo/Vitest/affected-test wrappers and rendered into worker prompts as explicit Turbo/Jest/Vitest limits. Claude commands are unchanged. |
 | `AUTOPILOT_CODEX_CMD` | `codex exec --json --full-auto` with Claude primary; empty with balanced Codex | Historical second-model cross-review seam. Balanced Codex stays pure Codex and does not auto-launch Claude. An explicit command remains supported. |
@@ -171,8 +172,9 @@ Balanced model matrix:
 | --- | --- | --- |
 | Managed master | Luna / medium | off |
 | Research | Sol / high | at most two Terra / medium helpers |
-| Plan + implementation | Sol / high | off |
-| Primary reviewer + fixer + merge resolution | Sol / high | off |
+| Plan + implementation | Deep / high | off |
+| Fixer | Deep / high | off |
+| Primary reviewer + inline review + merge resolution | Sol / high | off |
 | Commit review + adversary + visual/runtime verification | Terra / high | off |
 | Test-plan passes + PR body | Terra / medium | off |
 
@@ -196,6 +198,7 @@ Minimal pure-codex `.autopilotrc`:
 ```bash
 : "${AUTOPILOT_AGENT:=codex}"
 # balanced is automatic; optional tier overrides:
+# : "${AUTOPILOT_CODEX_DEEP_MODEL:=gpt-6-astra}"
 # : "${AUTOPILOT_CODEX_SOL_MODEL:=gpt-5.6-sol}"
 # : "${AUTOPILOT_CODEX_TERRA_MODEL:=gpt-5.6-terra}"
 # : "${AUTOPILOT_CODEX_LUNA_MODEL:=gpt-5.6-luna}"

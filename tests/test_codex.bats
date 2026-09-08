@@ -22,8 +22,30 @@ teardown() {
   master="$(codex_phase_settings 00-master)"
 
   [[ "$research" == 'gpt-5.6-sol|high|true|gpt-5.6-terra|medium|2' ]]
-  [[ "$implement" == 'gpt-5.6-sol|high|false|||0' ]]
+  [[ "$implement" == 'gpt-6-astra|high|false|||0' ]]
   [[ "$master" == 'gpt-5.6-luna|medium|false|||0' ]]
+}
+
+@test "deep tier covers the context-accumulating phases and nothing else" {
+  export AUTOPILOT_AGENT=codex AUTOPILOT_CODEX_PRESET=balanced
+
+  for phase in 03-plan 04-implement 05c-fixer; do
+    [[ "$(codex_phase_settings "$phase")" == 'gpt-6-astra|high|false|||0' ]]
+  done
+  # Bounded input: the premium tier is poor value here.
+  for phase in 05a-reviewer 05i-inline-review 08-merge-resolve; do
+    [[ "$(codex_phase_settings "$phase")" == 'gpt-5.6-sol|high|false|||0' ]]
+  done
+}
+
+@test "deep tier is opt-out by pointing it back at sol" {
+  export AUTOPILOT_AGENT=codex AUTOPILOT_CODEX_PRESET=balanced
+  export AUTOPILOT_CODEX_DEEP_MODEL=gpt-5.6-sol
+
+  [[ "$(codex_phase_settings 04-implement)" == 'gpt-5.6-sol|high|false|||0' ]]
+  codex_run_config_ensure
+  jq -e '.phases["04-implement"].model == "gpt-5.6-sol"' \
+    "$WT/.autopilot/run-config.json" >/dev/null
 }
 
 @test "balanced matrix routes bounded review and verification to Terra" {
@@ -58,8 +80,12 @@ teardown() {
   jq -e '.phases["02-research"].subagent_model == "gpt-5.6-terra"' "$f" >/dev/null
   ! grep -Eqi 'token|secret|api[_-]?key|agent_cmd' "$f"
 
+  jq -e '.phases["04-implement"].model == "gpt-6-astra"' "$f" >/dev/null
+
   export AUTOPILOT_CODEX_SOL_MODEL=changed-after-start
-  [[ "$(codex_phase_settings 04-implement)" == 'gpt-5.6-sol|high|false|||0' ]]
+  export AUTOPILOT_CODEX_DEEP_MODEL=changed-after-start
+  [[ "$(codex_phase_settings 04-implement)" == 'gpt-6-astra|high|false|||0' ]]
+  [[ "$(codex_phase_settings 05a-reviewer)" == 'gpt-5.6-sol|high|false|||0' ]]
 }
 
 @test "Codex executor pins model effort and research fanout while preserving user config" {

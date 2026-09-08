@@ -35,6 +35,7 @@ codex_phase_enabled() {
 # subagent-effort, max-subagents. Pipe (not whitespace) preserves empty fields.
 _codex_phase_defaults() {
   local phase="$1"
+  local deep="${AUTOPILOT_CODEX_DEEP_MODEL:-gpt-6-astra}"
   local sol="${AUTOPILOT_CODEX_SOL_MODEL:-gpt-5.6-sol}"
   local terra="${AUTOPILOT_CODEX_TERRA_MODEL:-gpt-5.6-terra}"
   local luna="${AUTOPILOT_CODEX_LUNA_MODEL:-gpt-5.6-luna}"
@@ -54,7 +55,13 @@ _codex_phase_defaults() {
         printf '%s|high|true|%s|medium|%s\n' "$sol" "$terra" "$research_max"
       fi
       ;;
-    03-plan|04-implement|05a-reviewer|05c-fixer|05i-inline-review|08-merge-resolve)
+    03-plan|04-implement|05c-fixer)
+      # Deep tier: the phases that accumulate context across a long run and
+      # whose output quality drives how many review cycles follow. Everything
+      # else stays on sol, where a bounded input makes the premium poor value.
+      printf '%s|high|false|||0\n' "$deep"
+      ;;
+    05a-reviewer|05i-inline-review|08-merge-resolve)
       printf '%s|high|false|||0\n' "$sol"
       ;;
     04b-commit-review|05b-adversary|07-visual-verify|09-browser-verify)
@@ -88,6 +95,7 @@ codex_run_config_ensure() {
   jq -n \
     --arg created "$now" \
     --arg sandbox "${AUTOPILOT_CODEX_SANDBOX:-danger-full-access}" \
+    --arg deep "${AUTOPILOT_CODEX_DEEP_MODEL:-gpt-6-astra}" \
     --arg sol "${AUTOPILOT_CODEX_SOL_MODEL:-gpt-5.6-sol}" \
     --arg terra "${AUTOPILOT_CODEX_TERRA_MODEL:-gpt-5.6-terra}" \
     --arg luna "${AUTOPILOT_CODEX_LUNA_MODEL:-gpt-5.6-luna}" \
@@ -119,12 +127,12 @@ codex_run_config_ensure() {
                                       subagent_effort: "medium",
                                       max_subagents: $research_max
                                     } end),
-          "03-plan":              phase($sol;   "high"),
-          "04-implement":         phase($sol;   "high"),
+          "03-plan":              phase($deep;  "high"),
+          "04-implement":         phase($deep;  "high"),
           "04b-commit-review":    phase($terra; "high"),
           "05a-reviewer":         phase($sol;   "high"),
           "05b-adversary":        phase($terra; "high"),
-          "05c-fixer":            phase($sol;   "high"),
+          "05c-fixer":            phase($deep;  "high"),
           "05i-inline-review":    phase($sol;   "high"),
           "06-pr-body":           phase($terra; "medium"),
           "07-visual-verify":     phase($terra; "high"),
