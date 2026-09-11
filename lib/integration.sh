@@ -106,6 +106,12 @@ integration_resolve() {
   local tips="$*" paths locks verdict approved checks=skipped review=not_reached
 
   [[ -d "$wt" ]] || { log_err "integration: no worktree at $wt"; return 1; }
+  # The phase machinery renders prompts through envsubst. A supervisor started
+  # with a thin PATH would otherwise fail inside the phase and look like a judge
+  # that could not decide.
+  command -v envsubst >/dev/null 2>&1 || {
+    log_err "integration: envsubst is not on PATH — install gettext or fix the supervisor's PATH"
+    return 1; }
   mkdir -p "$wt/.autopilot"
   paths=$(_integration_conflict_paths "$wt")
   locks=$(_integration_lockfiles "$paths")
