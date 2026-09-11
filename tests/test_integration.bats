@@ -131,3 +131,22 @@ _stub_phases() {
   done
   grep -q "^PARENT_CONTEXT_DIR=$BATS_TEST_TMPDIR/wt/harness$" "$BATS_TEST_TMPDIR/env"
 }
+
+@test "the ladder survives set -e, which is how autopilot actually runs it" {
+  # `integration_checks` returns 2 when no check is pinned. As a bare call under
+  # `set -e` that killed the process after the judge had already resolved the
+  # merge, throwing away the work and reporting an undecided judge.
+  _stub_phases '{"verdict":"resolved","reasoning":"r"}' '{"approved":true,"findings":[]}'
+  cat > "$BATS_TEST_TMPDIR/run.sh" <<EOF
+set -euo pipefail
+source "$LIB_DIR/ui.sh"; source "$LIB_DIR/config.sh"; source "$LIB_DIR/agent.sh"
+source "$LIB_DIR/integration.sh"
+$(declare -f run_phase)
+AUTOPILOT_VERIFY_CMD=""
+integration_resolve "$WT_DIR" TRA-1949 feat-a feat-b
+EOF
+  run bash "$BATS_TEST_TMPDIR/run.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *resolved* ]]
+  [ "$(jq -r .checks "$WT_DIR/.autopilot/integration-result.json")" = skipped ]
+}

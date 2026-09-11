@@ -68,17 +68,20 @@ _integration_record() {
   printf '%s\n' "$2"
 }
 
-# _integration_child_ticket <wt> <child> [<url>] — the child ticket as JSON, in
+# _integration_child_ticket <wt> <child> — the child ticket as JSON, in
 # the integration worktree. The child has not run yet, so its own worktree
 # usually does not exist; Linear is the source of truth. Prints the path, or
 # the string `none` when nothing could be gathered — the prompt handles that.
 _integration_child_ticket() {
-  local wt="$1" child="$2" url="${3:-}" out="$1/.autopilot/child-ticket.json" parent
+  local wt="$1" child="$2" out="$1/.autopilot/child-ticket.json" parent
   if [[ -s "$out" ]]; then printf '%s' "$out"; return 0; fi
-  if [[ -n "$url" ]] && declare -F linear_fetch >/dev/null 2>&1; then
-    if WT="$wt" linear_fetch "$url" "$out" >/dev/null 2>&1 && [[ -s "$out" ]]; then
+  if declare -F linear_fetch >/dev/null 2>&1; then
+    # The identifier, not the URL: the REST path queries by issue id and a URL
+    # comes back "Entity not found".
+    if WT="$wt" linear_fetch "${child}" "$out" >/dev/null 2>&1 && [[ -s "$out" ]]; then
       printf '%s' "$out"; return 0
     fi
+    log_warn "integration: could not fetch $child from Linear — the judge decides without the child ticket" >&2
   fi
   # Fall back to a worktree the ticket left behind on an earlier attempt.
   parent="$(_integration_parent_dir)/$(printf '%s' "$child" | tr '[:upper:]' '[:lower:]')/.autopilot/ticket.json"
@@ -126,7 +129,7 @@ integration_resolve() {
   export TIP_BRANCHES="$tips"
   export CONFLICT_PATHS="${paths:-none}"
   export LOCKFILE_PATHS="${locks:-none}"
-  export CHILD_TICKET_JSON="$(_integration_child_ticket "$wt" "$child" "${AUTOPILOT_CHILD_URL:-}")"
+  export CHILD_TICKET_JSON="$(_integration_child_ticket "$wt" "$child")"
   export PARENT_CONTEXT_DIR="$(_integration_parent_dir)"
   export PROJECT_BRIEF="${AUTOPILOT_FACTORY_PROJECT_BRIEF:-none}"
   export DEFAULT_BRANCH="$(default_branch "$wt" 2>/dev/null || printf 'main')"
@@ -154,8 +157,11 @@ integration_resolve() {
     _integration_record "$wt" declined judge unmerged "$review"; return 1
   fi
 
-  integration_checks "$wt"
-  case "$?" in
+  # `autopilot` runs under `set -e`: a bare call returning 2 would kill the
+  # process mid-ladder, discarding a resolution that was already made.
+  local crc=0
+  integration_checks "$wt" || crc=$?
+  case "$crc" in
     0) checks=pass; log_ok "integration: repository checks pass on the resolved branch" ;;
     2) checks=skipped ;;  # already warned
     *)
