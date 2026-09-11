@@ -502,3 +502,16 @@ RC
     eval "set -- $AUTOPILOT_AGENT_CMD_RESEARCH"
     printf '%s' "${!#}" | jq -e '.["ap-x"].description == "it'"'"'s fine"' >/dev/null )
 }
+
+@test "AUTOPILOT_BASE_REF pins the branch/diff base, overriding the default branch" {
+  git init -q; git commit -q --allow-empty -m init; git branch -M main
+  ( unset AUTOPILOT_BASE_REF; config_load; [ "$(base_ref "$PWD")" = main ] )
+  ( export AUTOPILOT_BASE_REF="feature/tra-1942-parent"; config_load
+    [ "$(base_ref "$PWD")" = "feature/tra-1942-parent" ] )
+  # An explicit base wins over an origin remote too — stacked work branches from
+  # the parent's branch, not origin/main.
+  git remote add origin https://example.invalid/x.git
+  ( export AUTOPILOT_BASE_REF="feature/tra-1942-parent"; config_load
+    [ "$(base_ref "$PWD")" = "feature/tra-1942-parent" ] )
+  ( unset AUTOPILOT_BASE_REF; config_load; [ "$(base_ref "$PWD")" = "origin/main" ] )
+}

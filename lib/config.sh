@@ -122,6 +122,9 @@ config_load() {
   # NOTE: AUTOPILOT_CODEX_CMD (the cross-review command — name is historical,
   # see below) defaults after the .autopilotrc source, because its default
   # depends on AUTOPILOT_AGENT.
+  # Branch/diff base for this run. Empty (default) = the repo's default branch.
+  # Set to a ref (e.g. a dependency's branch) to stack work on top of it.
+  : "${AUTOPILOT_BASE_REF:=}"
   : "${AUTOPILOT_SETUP_CMD:=}"
   # Verification command. EMPTY (default) = the agent discovers it per phase from
   # the repo's own docs and manifests, scoped to the diff — see the discovery
@@ -391,6 +394,7 @@ config_load() {
          AUTOPILOT_CODEX_DEEP_MODEL \
          AUTOPILOT_CODEX_TERRA_MODEL AUTOPILOT_CODEX_LUNA_MODEL \
          AUTOPILOT_TEST_CONCURRENCY \
+         AUTOPILOT_BASE_REF \
          AUTOPILOT_SETUP_CMD AUTOPILOT_VERIFY_CMD AUTOPILOT_SYMLINKS \
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
          AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
@@ -467,6 +471,15 @@ default_branch() {
 # `<default-branch>`. Centralizes the remote-vs-local choice for worktree creation,
 # review base, and commit counting.
 base_ref() {
+  # An explicit base pins BOTH what this ticket branches from and what every
+  # review diffs against. The factory sets it to a dependency's branch so a
+  # stacked ticket can start before its parent's PR merges; because review
+  # phases derive BASE_SHA from here, each review then sees only its own
+  # ticket's commits instead of re-reviewing every parent in the stack.
+  if [[ -n "${AUTOPILOT_BASE_REF:-}" ]]; then
+    printf '%s' "$AUTOPILOT_BASE_REF"
+    return 0
+  fi
   local repo="${1:-$PWD}" b
   b=$(default_branch "$repo")
   if remote_exists "$repo"; then printf 'origin/%s' "$b"; else printf '%s' "$b"; fi

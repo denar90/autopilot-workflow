@@ -55,3 +55,28 @@ teardown() {
   [ -d "$TMP/wt-two/.git" ] || [ -f "$TMP/wt-two/.git" ]
   [ ! -d "$(_worktree_bootstrap_lock_dir "$REPO")" ]
 }
+
+@test "a stacked worktree branches from the dependency, not the default branch" {
+  git -C "$REPO" checkout -q -b feature/parent
+  echo parent > "$REPO/parent.txt"
+  git -C "$REPO" add parent.txt && git -C "$REPO" -c user.email=t@t -c user.name=t commit -q -m "parent work"
+  git -C "$REPO" checkout -q -
+  parent_sha=$(git -C "$REPO" rev-parse feature/parent)
+
+  AUTOPILOT_BASE_REF=feature/parent \
+    worktree_bootstrap_add "$REPO" "$TMP/child" feature/child
+  # The child starts at the parent's tip and carries the parent's commit.
+  [ "$(git -C "$TMP/child" rev-parse HEAD)" = "$parent_sha" ]
+  [ -f "$TMP/child/parent.txt" ]
+}
+
+@test "an unresolvable AUTOPILOT_BASE_REF fails loudly instead of branching from main" {
+  run env AUTOPILOT_BASE_REF=feature/does-not-exist \
+    bash -c 'source "$1/ui.sh"; source "$1/config.sh"; source "$1/phase01.sh"
+             worktree_bootstrap_add "$2" "$3/child" feature/child' _ "$LIB_DIR" "$REPO" "$TMP"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"does not resolve"* ]]
+  [ ! -d "$TMP/child" ]
+  # The lock must not be left held for the next run.
+  [ ! -d "$(git -C "$REPO" rev-parse --git-common-dir)/autopilot-worktree.lock" ]
+}
