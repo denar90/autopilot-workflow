@@ -156,3 +156,147 @@ linear_branch_name() {
     echo "feature/${ticket}-${slug}"
   fi
 }
+
+# --- References -------------------------------------------------------------
+#
+# A ticket's links are part of its spec: a linked design doc, the PR that
+# introduced the bug, the Linear document holding the real acceptance criteria.
+# The agent cannot follow them on its own — the factory's codex has no web tool
+# and no MCP, and uploads.linear.app needs the API key — so they are fetched
+# here and left on disk for research to read.
+
+# linear_extract_reference_urls <ticket.json>
+# Every http(s) URL in the description, the comment thread, and the attachment
+# list, minus the images linear_fetch_criteria_images already downloads and the
+# ticket's own URL. Deduped, order-stable.
+linear_extract_reference_urls() {
+  local f="$1"
+  [[ -f "$f" ]] || return 0
+  local prose self images
+  prose=$(jq -r '[.description // ""] + [(.comments.nodes // [])[].body // ""] | join("\n")' "$f" 2>/dev/null)
+  self=$(jq -r '.url // empty' "$f" 2>/dev/null)
+  images=$(linear_extract_image_urls "$f")
+  {
+    printf '%s\n' "$prose" | grep -oE 'https?://[^ )"<>'"'"']+'
+    jq -r '(.attachments.nodes // [])[].url // empty' "$f" 2>/dev/null
+  } 2>/dev/null \
+    | sed 's/[.,;:]*$//' \
+    | grep -v '^$' \
+    | { [[ -n "$images" ]] && grep -Fxv -f <(printf '%s\n' "$images") || cat; } \
+    | { [[ -n "$self" ]] && grep -Fxv "$self" || cat; } \
+    | awk '!seen[$0]++'
+}
+
+# _linear_ref_kind <url> — how to fetch it. Kept separate from the fetching so
+# the classification is testable without a network.
+_linear_ref_kind() {
+  case "$1" in
+    *linear.app/*/document/*)      printf 'linear-document' ;;
+    *linear.app/*/issue/*)         printf 'linear-issue' ;;
+    *uploads.linear.app/*)         printf 'linear-upload' ;;
+    *github.com/*/pull/*)          printf 'github-pr' ;;
+    *github.com/*/issues/*)        printf 'github-issue' ;;
+    http://*|https://*)            printf 'web' ;;
+    *)                             printf 'unknown' ;;
+  esac
+}
+
+# _linear_document_id <url> — the uuid Linear puts at the end of a document
+# slug, which is what the GraphQL API keys on.
+_linear_document_id() {
+  printf '%s' "$1" | grep -oE '[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}' | head -1
+}
+
+# _linear_fetch_one <url> <kind> <dest> — best-effort; rc 0 when <dest> was
+# written. Every path is bounded in time and size: a ticket linking a 2GB file
+# must not stall the run.
+_linear_fetch_one() {
+  local url="$1" kind="$2" dest="$3" id q
+  case "$kind" in
+    linear-document)
+      id=$(_linear_document_id "$url") || return 1
+      [[ -n "$id" ]] || return 1
+      q=$(jq -n --arg id "$id" '{query:"query($id:String!){document(id:$id){title content url}}",variables:{id:$id}}')
+      curl -sS --max-time 20 -X POST https://api.linear.app/graphql \
+        -H "Authorization: ${LINEAR_API_KEY:-}" -H "Content-Type: application/json" \
+        --data "$q" 2>/dev/null \
+        | jq -e -r '.data.document | select(. != null) | "# \(.title)\n\n\(.content // "")"' > "$dest" 2>/dev/null
+      ;;
+    linear-issue)
+      id=$(printf '%s' "$url" | grep -oE '[A-Z]+-[0-9]+' | head -1)
+      [[ -n "$id" ]] || return 1
+      q=$(jq -n --arg id "$id" '{query:"query($id:String!){issue(id:$id){identifier title description state{name}}}",variables:{id:$id}}')
+      curl -sS --max-time 20 -X POST https://api.linear.app/graphql \
+        -H "Authorization: ${LINEAR_API_KEY:-}" -H "Content-Type: application/json" \
+        --data "$q" 2>/dev/null \
+        | jq -e -r '.data.issue | select(. != null) | "# \(.identifier) \(.title)\n\nState: \(.state.name // "?")\n\n\(.description // "")"' > "$dest" 2>/dev/null
+      ;;
+    linear-upload)
+      curl -fsSL --max-time 30 --max-filesize 5000000 \
+        -H "Authorization: ${LINEAR_API_KEY:-}" "$url" -o "$dest" 2>/dev/null
+      ;;
+    github-pr|github-issue)
+      command -v gh >/dev/null 2>&1 || return 1
+      # `gh` authenticates against private repos the way curl cannot.
+      if [[ "$kind" == github-pr ]]; then
+        gh pr view "$url" --json title,body,state,files 2>/dev/null \
+          | jq -e -r '"# \(.title)\n\nState: \(.state)\n\nFiles: \((.files // []) | map(.path) | join(", "))\n\n\(.body // "")"' > "$dest" 2>/dev/null
+      else
+        gh issue view "$url" --json title,body,state 2>/dev/null \
+          | jq -e -r '"# \(.title)\n\nState: \(.state)\n\n\(.body // "")"' > "$dest" 2>/dev/null
+      fi
+      ;;
+    web)
+      curl -fsSL --max-time 20 --max-filesize 2000000 "$url" -o "$dest" 2>/dev/null
+      ;;
+    *) return 1 ;;
+  esac
+  [[ -s "$dest" ]]
+}
+
+# linear_fetch_references <ticket.json> <out-dir>
+# Fetch every reference the ticket links and record the results in the ticket
+# as `.references` — url, title, kind, local path, and, when a fetch failed,
+# why. A failure is recorded rather than hidden: research must be able to say
+# "the linked spec was unreachable" instead of quietly planning without it.
+linear_fetch_references() {
+  local f="$1" dir="$2" urls n=0 max="${AUTOPILOT_MAX_REFERENCES:-15}" url kind dest rows tmp title
+  urls=$(linear_extract_reference_urls "$f")
+  [[ -z "$urls" ]] && return 0
+  mkdir -p "$dir"
+  rows=$(mktemp)
+  printf '[]' > "$rows"
+  while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    n=$((n + 1))
+    if [[ "$n" -gt "$max" ]]; then
+      log_warn "Ticket links more than $max references — stopping at $max (raise AUTOPILOT_MAX_REFERENCES)."
+      break
+    fi
+    kind=$(_linear_ref_kind "$url")
+    dest="$dir/ref-${n}"
+    title=$(jq -r --arg u "$url" '(.attachments.nodes // [])[] | select(.url == $u) | .title // empty' "$f" 2>/dev/null | head -1)
+    if _linear_fetch_one "$url" "$kind" "$dest"; then
+      log_info "Fetched reference ($kind): $url"
+      tmp=$(mktemp)
+      # The title key is added by merging, not by `select`: inside an object
+      # constructor an empty `select` yields no object at all, which silently
+      # drops the whole row (and every row already accumulated).
+      jq --arg u "$url" --arg k "$kind" --arg p "$dest" --arg t "$title" \
+        '. + [{url:$u,kind:$k,path:$p,fetched:true}
+              + (if $t == "" then {} else {title:$t} end)]' "$rows" > "$tmp" \
+        && [[ -s "$tmp" ]] && mv -f "$tmp" "$rows"
+    else
+      rm -f "$dest"
+      log_warn "Could not fetch reference ($kind): $url"
+      tmp=$(mktemp)
+      jq --arg u "$url" --arg k "$kind" --arg t "$title" \
+        '. + [{url:$u,kind:$k,fetched:false}
+              + (if $t == "" then {} else {title:$t} end)]' "$rows" > "$tmp" \
+        && [[ -s "$tmp" ]] && mv -f "$tmp" "$rows"
+    fi
+  done <<< "$urls"
+  tmp=$(mktemp)
+  jq --slurpfile r "$rows" '. + {references: $r[0]}' "$f" > "$tmp" && mv -f "$tmp" "$f"
+  rm -f "$rows"
+}

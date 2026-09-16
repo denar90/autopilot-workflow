@@ -176,6 +176,10 @@ phase01_worktree() {
   # Pull any design mockups/screenshots referenced in the ticket so the
   # visual-verify phase has a baseline to compare against (best-effort).
   linear_fetch_criteria_images "$WT/.autopilot/ticket.json" "$WT/.autopilot/criteria" || true
+  # Follow the ticket's links — a linked design doc, spec or PR is part of the
+  # spec, and no phase agent can reach one on its own (no web tool, and Linear
+  # assets need the API key). Best-effort: a dead link is recorded, not fatal.
+  linear_fetch_references "$WT/.autopilot/ticket.json" "$WT/.autopilot/references" || true
 
   state_set ticket "$ticket"
   state_set worktree "$WT"

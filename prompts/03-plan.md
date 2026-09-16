@@ -4,6 +4,10 @@ Verify cwd is `{{WT}}`. If not, exit with error.
 
 1. Read `.autopilot/ticket.json` (including `.comments.nodes` — later comments
    supersede the description where they conflict) and `.autopilot/research.md`.
+   Research has already read the ticket's linked references and carried what
+   matters into `research.md`. Open one yourself (`.references[].path`) only
+   when the plan turns on a detail research summarised but did not quote — a
+   contract, a schema, an exact acceptance criterion.
 2. Do NOT spawn research subagents, and do NOT re-explore the codebase — research
    is already done and `research.md` carries the snippets and constraints you
    need. Open a source file only to confirm an exact signature you are about to
