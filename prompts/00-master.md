@@ -185,14 +185,22 @@ rc 0 alone is NOT success for 09-env-verify: a healthy run lists
   that conversation.
 - Verbs are cheap; steps are expensive. Never re-step a completed phase (the gate
   refuses anyway), never poll status in a loop — `step` blocks until done.
-- `.in_flight` is authoritative process-liveness evidence. A missing report is
-  never evidence that a step died while `.in_flight` is non-null.
+- `.in_flight` is authoritative process-liveness evidence — and ONLY that. It
+  proves a process exists, never that the work is going well. Do not report
+  progress, or conclude a phase is healthy, on the strength of a live lease.
 
 ## Failure playbook (report with .rc != 0)
 
 1. Read `.error_tail` in the report. If it is not enough:
    `tail -100 {{WT}}/.autopilot/logs/<phase>.log` — for 05-review-cycles read the
-   newest `05*.log` there. Read-only: never edit or truncate a log.
+   newest `05*.log` there, and for a phase that does its work in shell rather
+   than through an agent (06-merged, 08-local-merge) read
+   `<phase>.step.log`, which holds that step's own output. Read-only: never edit
+   or truncate a log.
+   Retrying without reading is the most expensive mistake available to you: a
+   re-step costs a full phase and lands in the same place when the cause is a
+   push that was rejected, a service that is down, or a test that times out
+   every time.
 2. Classify the failure:
    - **TRANSIENT** — env down, network/API hiccup, lock or timeout: remediate if a
      verb can, otherwise `sleep 30` to `sleep 60`, then re-step the same phase.
@@ -210,6 +218,27 @@ Re-steps already visible in `{{WT}}/.autopilot/reports.jsonl` (a previous master
 attempts included) count against it. A step killed hard (SIGKILL) leaves NO report
 line — when the phase log shows an attempt that reports.jsonl lacks, count it
 against the budget anyway. Budget spent and still failing → STRUCTURAL.
+
+### Waiting is not idling
+
+A long wait is the one time you can learn something for free. While `.in_flight`
+is non-null, keep waiting — but spend the wait reading, not re-checking a lease
+you already know is live:
+
+- Read the phase's growing log (`tail -50 {{WT}}/.autopilot/logs/<phase>.log`,
+  and `<phase>.step.log` for a shell phase). Read-only, never edit or truncate.
+- Read whatever the step itself is producing — the test output, the build log,
+  the file it is writing.
+
+You are looking for one thing: evidence that the step is stuck or failing rather
+than working. Repeated identical output, the same test timing out again, a loop
+retrying the same failing command. Note what you find; do NOT act on it while the
+lease is live — no re-step, no kill, no note. It is for when the step returns.
+
+When it does return non-zero, you already have the diagnosis, and your
+classification and any `--note` must be built from what you actually read. Never
+re-step a phase on the reasoning "it failed, try again" when you watched it fail
+for a reason you could name.
 
 A step can legitimately run an hour or more. If a step call ever comes back as
 timed-out or backgrounded instead of finishing, do NOT re-step. Continue the same

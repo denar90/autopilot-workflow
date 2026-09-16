@@ -674,3 +674,81 @@ EOF
   [ "$status" -eq 0 ]
   [ "$output" = $'status\nhttps://linear.app/x/project/demo-abc123def456' ]
 }
+
+@test "a failing shell step's output reaches the report instead of a null tail" {
+  # 06-merged pushes and opens the PR in shell, so it has no run_phase log. Its
+  # failures used to report rc 1 with error_tail null, leaving the master to
+  # re-step blind — which is what lost TRA-1949's PR for a whole run.
+  seed_state env_verify_done 0 feat
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_merged() { echo 'pushing feature/tra-9'; echo 'remote: no commits between base and head' >&2; exit 1; }
+    verb_step 06-merged"
+  [ "$status" -eq 1 ]
+  [ "$(echo "$output" | jq -r .rc)" = "1" ]
+  tail_txt=$(echo "$output" | jq -r .error_tail)
+  [ "$tail_txt" != null ]
+  [[ "$tail_txt" == *"no commits between base and head"* ]]
+  # And the capture is on disk for `tail -100`, which the failure playbook sends
+  # the master to next.
+  [[ "$(cat "$WT/.autopilot/logs/06-merged.step.log")" == *"pushing feature/tra-9"* ]]
+}
+
+@test "capturing a step's output does not swallow its exit code" {
+  seed_state env_verify_done 0 feat
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_merged() { echo noise; exit 7; }
+    verb_step 06-merged"
+  # tee in a pipeline would report tee's rc 0 here; the process substitution
+  # keeps the step's own status.
+  [ "$status" -eq 7 ]
+  [ "$(echo "$output" | jq -r .rc)" = "7" ]
+}
+
+@test "an agent phase keeps its own log, which carries the session id" {
+  seed_state plan_approved 0 feat
+  printf '{"session_id":"11111111-2222-3333-4444-555555555555"}\nboom\n' \
+    > "$WT/.autopilot/logs/04-implement.log"
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_implement() { echo 'display only'; exit 1; }
+    verb_step 04-implement"
+  [ "$status" -eq 1 ]
+  # The run_phase log wins over the display capture: only it holds the id a
+  # resumed phase needs.
+  [ "$(echo "$output" | jq -r .session_id)" = "11111111-2222-3333-4444-555555555555" ]
+  [[ "$(echo "$output" | jq -r .error_tail)" == *boom* ]]
+}
+
+@test "each attempt's tail describes that attempt, not the previous one" {
+  seed_state env_verify_done 0 feat
+  printf 'stale failure from an earlier attempt\n' > "$WT/.autopilot/logs/06-merged.step.log"
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_merged() { echo 'fresh failure'; exit 1; }
+    verb_step 06-merged"
+  [[ "$(echo "$output" | jq -r .error_tail)" == *"fresh failure"* ]]
+  [[ "$(echo "$output" | jq -r .error_tail)" != *stale* ]]
+}
+
+@test "the aggregate review phase's own capture never shadows a subphase log" {
+  # 05-review-cycles.step.log matches the 05*.log glob and is always the newest,
+  # so without filtering it would replace the sub-phase log that actually holds
+  # the session id and the failure.
+  seed_state commit_review_done
+  printf '%s\n' '{"type":"system","session_id":"aaaaaaaa-1111-2222-3333-444455556666"}' 'real fixer failure' \
+    > "$WT/.autopilot/logs/05c-fixer.log"
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_review_cycles() { echo 'display chatter'; exit 1; }
+    verb_step 05-review-cycles"
+  [ "$status" -eq 1 ]
+  [ "$(echo "$output" | jq -r .session_id)" = "aaaaaaaa-1111-2222-3333-444455556666" ]
+  [[ "$(echo "$output" | jq -r .error_tail)" == *"real fixer failure"* ]]
+}

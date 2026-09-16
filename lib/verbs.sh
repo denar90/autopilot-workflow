@@ -153,7 +153,12 @@ verb_next_phase() {
 _verb_review_logfile() {
   local f
   # shellcheck disable=SC2012  # ls -t IS the mtime sort; log names are fixed ASCII (05a-reviewer.log …)
-  f=$(ls -t "$WT/.autopilot/logs"/05*.log 2>/dev/null | head -n 1) || f=""
+  # The aggregate phase wants the newest SUB-PHASE agent log (05a/05b/05c…):
+  # that is what carries the session id and the failure. Its own display capture
+  # (05-review-cycles.step.log) also matches 05*.log and is always the newest,
+  # so it must be filtered out or it would shadow every sub-phase log.
+  f=$(ls -t "$WT/.autopilot/logs"/05*.log 2>/dev/null \
+        | grep -v '\.step\.log$' | head -n 1) || f=""
   [[ -n "$f" ]] || return 1
   printf '%s\n' "$f"
 }
@@ -583,25 +588,75 @@ verb_step() {
   # inherited -e in a tested context, and `( … ) || rc=$?` would disable it
   # for the whole subshell). Display output goes to stderr — stdout is
   # reserved for the report.
+  # Capture what the step said. Agent phases get a log from run_phase, but a
+  # shell step (06-merged pushing and opening the PR, 08-local-merge) had no log
+  # at all, so a failure reported rc 1 with error_tail null and the master was
+  # left to re-step blind. Truncated per attempt: the tail must describe THIS
+  # attempt, not a previous one.
+  local steplog="$WT/.autopilot/logs/${phase}.step.log"
+  mkdir -p "$WT/.autopilot/logs" 2>/dev/null || true
+  : > "$steplog" 2>/dev/null || steplog=""
+
   local had_e=0
   case $- in *e*) had_e=1 ;; esac
   set +e
-  ( set -e; "$func" ) >&2 &
+  # Copy the step's output to the log through a FIFO rather than a pipeline or a
+  # process substitution. A pipeline would make `wait` yield tee's status
+  # instead of the step's; a process substitution leaves no pid to wait on, so
+  # the report could read the log before tee had flushed it — which is how a
+  # fast failure still came out with a null tail. Here the writer closing gives
+  # tee EOF, and we wait for tee itself before reading.
+  local fifo="" teepid=""
+  if [[ -n "$steplog" ]]; then
+    fifo="$WT/.autopilot/logs/.${phase}.step.fifo"
+    rm -f "$fifo"
+    if mkfifo "$fifo" 2>/dev/null; then
+      tee -a "$steplog" < "$fifo" >&2 &
+      teepid=$!
+    else
+      fifo=""; steplog=""
+    fi
+  fi
+  if [[ -n "$fifo" ]]; then
+    ( set -e; "$func" ) > "$fifo" 2>&1 &
+  else
+    ( set -e; "$func" ) >&2 &
+  fi
   _STEP_CHILD_PID=$!
   if ! _step_lease_set_child "$_STEP_CHILD_PID"; then
-    log_err "autopilot step: could not record child process identity; terminating it"
-    _step_child_stop
-    wait "$_STEP_CHILD_PID" 2>/dev/null || true
-    rc=1
+    if kill -0 "$_STEP_CHILD_PID" 2>/dev/null; then
+      # Live but unrecordable: we could not guarantee being able to stop it
+      # later, so stop it now rather than leave an unkillable orphan.
+      log_err "autopilot step: could not record child process identity; terminating it"
+      _step_child_stop
+      wait "$_STEP_CHILD_PID" 2>/dev/null || true
+      rc=1
+    else
+      # Already finished — both ps and kill -0 fail on a child that exited
+      # before we could look it up. There is nothing left to orphan, and its own
+      # status is the honest answer: reporting rc 1 here replaced every fast
+      # failure's real exit code (and its diagnosis) with a generic one.
+      wait "$_STEP_CHILD_PID"
+      rc=$?
+    fi
   else
     wait "$_STEP_CHILD_PID"
     rc=$?
+  fi
+  if [[ -n "$teepid" ]]; then
+    wait "$teepid" 2>/dev/null || true   # drains the FIFO, then exits on EOF
+    rm -f "$fifo"
   fi
   if [[ "$had_e" -eq 1 ]]; then set -e; fi
 
   dur=$((SECONDS - start))
   if [[ "$phase" == "05-review-cycles" ]]; then
     logf=$(_verb_review_logfile) || logf=""
+  elif [[ ! -s "$WT/.autopilot/logs/${phase}.log" && -s "$steplog" ]]; then
+    # No agent log for this phase — the step log is the only diagnostic there is.
+    # Where an agent log does exist it stays preferred: it carries the session id
+    # a resumed phase needs, which the display capture does not.
+    logf="$steplog"
   fi
   if [[ -n "$logf" ]]; then
     report_emit "$phase" "$rc" "$dur" "$cost_before" "$logf"
