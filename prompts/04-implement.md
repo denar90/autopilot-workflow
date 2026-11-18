@@ -24,7 +24,8 @@ Verify cwd is `{{WT}}`. If not, exit with error.
      lean, and the risk class is low. Review will happen in THIS session
      (resumed), with codex as the independent finder.
    - `"phased"` — anything touching concurrency, schema/migrations,
-     auth/security, cross-cutting refactors; or your context is already heavy;
+     auth/security, cross-cutting refactors, or adding or changing a guard
+     (a size/count/rate limit, validator, parser or format check); or your context is already heavy;
      or you're unsure. **When in doubt, choose phased.**
    The `reason` is mandatory — one honest sentence; it is logged and audited.
 

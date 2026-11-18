@@ -335,6 +335,7 @@ else
   step_commit_review
   step_review_cycles
   step_visual_verify
+  step_prod_replay
   step_review_approved
 
   # --verify pipeline (opt-in; interactive or full): compose+harden a test plan,

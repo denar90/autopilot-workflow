@@ -75,6 +75,7 @@ _VERB_TABLE='01-worktree step_worktree worktree_done -
 04b-commit-review step_commit_review commit_review_done -
 05-review-cycles step_review_cycles REVIEW_CYCLES -
 07-visual-verify step_visual_verify visual_verify_done -
+07r-prod-replay step_prod_replay prod_replay_done -
 07-checkpoint step_review_approved review_approved -
 07a-test-plan step_test_plan test_plan_done verify
 08-local-merge step_local_merge local_merge_done verify

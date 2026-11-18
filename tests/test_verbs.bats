@@ -374,7 +374,8 @@ commit_review_done 05-review-cycles
 review_cycle_1_done 05-review-cycles
 review_cycle_2_done 07-visual-verify
 review_cycle_3_done 07-visual-verify
-visual_verify_done 07-checkpoint
+visual_verify_done 07r-prod-replay
+prod_replay_done 07-checkpoint
 review_approved 07a-test-plan
 test_plan_done 08-local-merge
 local_merge_done 09-env-verify
@@ -751,4 +752,124 @@ EOF
   [ "$status" -eq 1 ]
   [ "$(echo "$output" | jq -r .session_id)" = "aaaaaaaa-1111-2222-3333-444455556666" ]
   [[ "$(echo "$output" | jq -r .error_tail)" == *"real fixer failure"* ]]
+}
+
+# --- prod replay gate ------------------------------------------------------------
+
+_replay_repo() {
+  git init -q "$WT"
+  git -C "$WT" symbolic-ref HEAD refs/heads/main
+  git -C "$WT" config user.email test@test
+  git -C "$WT" config user.name test
+  printf 'base\n' > "$WT/tracked.txt"
+  git -C "$WT" add tracked.txt
+  git -C "$WT" commit -q -m base
+  git -C "$WT" checkout -q -b feat
+  printf 'change\n' >> "$WT/tracked.txt"
+  git -C "$WT" commit -q -am change
+  seed_state visual_verify_done 0 feat
+  echo '{"cycles":[],"items":[]}' > "$WT/.autopilot/feedback.json"
+}
+
+@test "step_prod_replay off records N/A without running an agent" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=off
+  run_phase() { printf '%s\n' "$1" >> "$TMP/phases"; }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ ! -e "$TMP/phases" ]
+  grep -q '^Prod replay N/A:' "$WT/.autopilot/prod-replay.md"
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "prod_replay_done" ]
+}
+
+@test "step_prod_replay clean pass runs the replay once" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    printf '## Prod replay\n\n| case | base | branch |\n' > "$WT/.autopilot/prod-replay.md"
+  }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/phases")" = "07r-prod-replay" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "prod_replay_done" ]
+}
+
+@test "step_prod_replay fails when the agent writes no result" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() { :; }
+  run step_prod_replay
+  [ "$status" -ne 0 ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "visual_verify_done" ]
+}
+
+@test "step_prod_replay does not trust a stale result from an earlier run" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  printf 'Prod replay N/A: stale\n' > "$WT/.autopilot/prod-replay.md"
+  run_phase() { :; }
+  run step_prod_replay
+  [ "$status" -ne 0 ]
+}
+
+@test "step_prod_replay sends a regression to the fixer and replays again" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    local fb="$WT/.autopilot/feedback.json"
+    case "$1" in
+      07r-prod-replay)
+        printf '## Prod replay\n' > "$WT/.autopilot/prod-replay.md"
+        if [[ ! -e "$TMP/replayed" ]]; then
+          touch "$TMP/replayed"
+          jq '.items += [{id:"p-001",source:"prod-replay",status:"open"}]' "$fb" > "$fb.t" && mv "$fb.t" "$fb"
+        fi ;;
+      05c-fixer)
+        jq '(.items[] | select(.id=="p-001") | .status) = "fixed"' "$fb" > "$fb.t" && mv "$fb.t" "$fb" ;;
+    esac
+  }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ "$(paste -sd, "$TMP/phases")" = "07r-prod-replay,05c-fixer,07r-prod-replay" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "prod_replay_done" ]
+}
+
+@test "step_prod_replay stops before the PR when a regression survives the fixer" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    local fb="$WT/.autopilot/feedback.json"
+    if [[ "$1" == 07r-prod-replay ]]; then
+      printf '## Prod replay\n' > "$WT/.autopilot/prod-replay.md"
+      jq '.items += [{id:"p-x",source:"prod-replay",status:"open"}]' "$fb" > "$fb.t" && mv "$fb.t" "$fb"
+    fi
+  }
+  run step_prod_replay
+  [ "$status" -ne 0 ]
+  [ "$(paste -sd, "$TMP/phases")" = "07r-prod-replay,05c-fixer,07r-prod-replay" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "visual_verify_done" ]
+}
+
+@test "step_prod_replay ignores open items from other sources" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  fb="$WT/.autopilot/feedback.json"
+  jq '.items += [{id:"c2-r-001",source:"reviewer",status:"open"}]' "$fb" > "$fb.t" && mv "$fb.t" "$fb"
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    printf 'Prod replay N/A: docs only\n' > "$WT/.autopilot/prod-replay.md"
+  }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/phases")" = "07r-prod-replay" ]
+}
+
+@test "prompts/07r-prod-replay.md renders with no leftover placeholders" {
+  export WT TICKET=TRA-9 BASE_SHA=b HEAD_SHA=h CYCLE=1
+  render_prompt "$LIB_DIR/../prompts/07r-prod-replay.md" "$TMP/out.md"
+  ! grep -q '{{' "$TMP/out.md"
+  grep -q 'prod-replay.md' "$TMP/out.md"
 }

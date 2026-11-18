@@ -145,6 +145,7 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_METRICS_SINK` | (none) | Command the record is piped to (PostHog/Langfuse/webhook exporter). |
 | `AUTOPILOT_VERIFY_CMD` | (none) | Pin the verification command. **Empty (default): the agent derives it per phase** from the repo's own docs (`CLAUDE.md`/`AGENTS.md`, README) and manifests (`package.json` scripts, Makefile…), scoped to the diff — see [Verification](#verification). Set it to force one command; `--verify=full`'s merged-main gate is bash, not an agent, so it **skips with a warning** unless this is set. |
 | `AUTOPILOT_VISUAL` | `auto` | Visual verification of UI tasks (after review, before merge). `auto` = run but skip non-UI changes; `on` = always; `off` = never. |
+| `AUTOPILOT_PROD_REPLAY` | `auto` | Prod replay gate after review, before the PR. `auto` = the agent decides from the diff and uses the repo's `prod-replay` skill; `off` = record `Prod replay N/A` without running it. |
 | `AUTOPILOT_APP_CMD` | (none) | Preferred lightweight app command for visual/light verification. Empty → agent selects a supported project command from the diff and repo instructions. |
 | `AUTOPILOT_VERIFY` | `off` | `light` (bare `--verify`): test plan → smallest isolated worktree runtime → browser/API/command run; no merge. `full` (`--verify=full`): guarded local-main merge + verify gate + attached-env run. Legacy `on` = light. |
 | `AUTOPILOT_HEALTHCHECK` | (none) | Full mode only: command that exits 0 when the attached `/dev-setup` env is up (e.g. `curl -fsS localhost:3000/health`). |
@@ -252,6 +253,12 @@ After review converges, the `visual-verify` phase checks UI work against the tic
 - **Findings:** unmet criteria become `open` items (`source:"visual"`) the fixer addresses, then it re-verifies (bounded to 2 passes). A `.autopilot/visual-report.md` and the screenshots are surfaced at the review checkpoint.
 
 Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-browser` skill or a Playwright MCP) and a launchable app. It's advisory — a phase error warns and continues rather than aborting the run.
+
+### Review probes and the prod replay gate
+
+The reviewer, adversary and codex passes do not stop at reading the diff. When a change adds or changes a guard (a size, count or rate limit, a validator, a parser check), they build inputs that try to get past it and run them against the real code in `.autopilot/probe/`. They list every entry point that must enforce the new rule, including callers outside the diff, and check that each comment the diff adds is true. A finding with a reproduced input is fixed test-first and is never dropped as noise.
+
+After review and visual verification, the `07r-prod-replay` phase (`AUTOPILOT_PROD_REPLAY=auto|off`) decides from the diff whether the change alters what real production traffic gets back. If it does, the phase replays real cases read-only against base and branch, following the repo's `prod-replay` skill. It writes `.autopilot/prod-replay.md`: a table, `Prod replay N/A: <reason>`, or `Prod replay BLOCKED: <missing access>`. A regression becomes an open finding. The fixer runs once and the replay runs again; if the regression is still there, the run stops before a PR is opened. The PR body copies the result into a `## Prod replay` section and checks each of its claims against the code. If the ticket title overstates what the PR does, the PR gets its own title.
 
 ### Verify pipeline (`--verify` / `--verify=full`)
 

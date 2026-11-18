@@ -136,6 +136,7 @@ codex_run_config_ensure() {
           "05i-inline-review":    phase($sol;   "high"),
           "06-pr-body":           phase($terra; "medium"),
           "07-visual-verify":     phase($terra; "high"),
+          "07r-prod-replay":      phase($sol;   "high"),
           "07a-test-plan":        phase($terra; "medium"),
           "07b-test-plan-review": phase($terra; "medium"),
           "07c-test-plan-refine": phase($terra; "medium"),

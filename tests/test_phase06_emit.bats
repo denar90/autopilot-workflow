@@ -189,6 +189,55 @@ _phase06_stubs() {  # shared stubs: real dir, fake git that rejects `push`
   [ "$(cat "$BATS_TEST_TMPDIR/pr_url")" = "https://gh/pr/8" ]
 }
 
+@test "phase06 pr action: uses the title the body phase wrote, not the ticket title" {
+  _phase06_stubs
+  run_phase() { printf 'Refuse oversized workbooks before parsing\n' > "$WT/.autopilot/pr-title.txt"; }
+  git() {
+    case "$*" in
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)            return 0 ;;
+    esac
+  }
+  gh_available() { return 0; }
+  gh() {
+    case "$*" in
+      "pr list"*)   : ;;
+      "pr create"*) printf '%s\n' "$4" > "$BATS_TEST_TMPDIR/title" ;;
+      "pr view"*)   echo "https://gh/pr/9" ;;
+    esac
+  }
+  emit_ready_file() { :; }
+  export _AUTOPILOT_REVIEW_DECISION=pr
+  run phase06_merge_or_pr
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/title")" = "Refuse oversized workbooks before parsing" ]
+}
+
+@test "phase06 pr action: falls back to the ticket title when no title file is written" {
+  _phase06_stubs
+  git() {
+    case "$*" in
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)            return 0 ;;
+    esac
+  }
+  gh_available() { return 0; }
+  gh() {
+    case "$*" in
+      "pr list"*)   : ;;
+      "pr create"*) printf '%s\n' "$4" > "$BATS_TEST_TMPDIR/title" ;;
+      "pr view"*)   echo "https://gh/pr/9" ;;
+    esac
+  }
+  emit_ready_file() { :; }
+  export _AUTOPILOT_REVIEW_DECISION=pr
+  run phase06_merge_or_pr
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/title")" = "t" ]
+}
+
 @test "emit_ready_file: action push_only is recorded when set" {
   wt=$(make_fake_wt)
   base=$(git -C "$wt" rev-parse HEAD)

@@ -7,7 +7,12 @@ Diff under review: `{{BASE_SHA}}..{{HEAD_SHA}}` in `{{WT}}`.
 1. **Run codex as the independent finder.** Compose a focused review prompt
    (the diff range, the plan's acceptance criteria, "find real defects:
    correctness, edge cases, error handling, regressions — file:line, concrete
-   failure scenario each") and run it via Bash:
+   failure scenario each"). If the diff adds a guard (limit, validator, parser
+   check), the prompt must also say: "build inputs that get past each check,
+   run them against the real code in `.autopilot/probe/`, and report the
+   measured result; list every entry point that must enforce it, including
+   callers outside the diff; check every comment the diff adds is true".
+   Run it via Bash:
    `{{CODEX_CMD}} "<your review prompt>"`.
 2. **Record findings verbatim BEFORE triaging any of them.** Append every
    codex finding to `.autopilot/feedback.json` `.items[]` as

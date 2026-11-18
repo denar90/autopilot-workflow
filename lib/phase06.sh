@@ -100,7 +100,12 @@ phase06_merge_or_pr() {
           # Strip any remote prefix — gh wants a branch name, not a ref.
           local pr_base="${AUTOPILOT_BASE_REF:-}"
           pr_base="${pr_base#origin/}"
-          ( cd "$WT" && gh pr create --title "$(jq -r .title "$WT/.autopilot/ticket.json")" \
+          # The body phase may write a title for what the PR actually does
+          # (a ticket split into parts often ships less than its title says).
+          local pr_title=""
+          [[ -s "$WT/.autopilot/pr-title.txt" ]] && pr_title=$(head -n1 "$WT/.autopilot/pr-title.txt")
+          [[ -n "$pr_title" ]] || pr_title=$(jq -r .title "$WT/.autopilot/ticket.json")
+          ( cd "$WT" && gh pr create --title "$pr_title" \
                          ${pr_base:+--base "$pr_base"} \
                          --body-file "$body" ) \
             || { log_err "PR-create for '$branch' failed (gh error). Branch is pushed; open a PR manually."; return 1; }

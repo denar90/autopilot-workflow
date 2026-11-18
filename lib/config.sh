@@ -152,6 +152,10 @@ config_load() {
   : "${AUTOPILOT_COMMIT_REVIEW:=off}"
   # Visual verification: auto (run, but the agent skips non-UI work) | on (always) | off.
   : "${AUTOPILOT_VISUAL:=auto}"
+  # Prod replay gate (07r) after review: auto lets the agent decide from the
+  # diff whether real production cases must be replayed (and find the repo's
+  # prod-replay skill); off records "Prod replay N/A" without running it.
+  : "${AUTOPILOT_PROD_REPLAY:=auto}"
   # Preferred command for visual verification and light isolated verification.
   # Empty → the agent selects a supported project command from the repo.
   : "${AUTOPILOT_APP_CMD:=}"
@@ -397,7 +401,7 @@ config_load() {
          AUTOPILOT_BASE_REF \
          AUTOPILOT_SETUP_CMD AUTOPILOT_VERIFY_CMD AUTOPILOT_SYMLINKS \
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
-         AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
+         AUTOPILOT_VISUAL AUTOPILOT_PROD_REPLAY AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
          AUTOPILOT_REVIEW_MODE AUTOPILOT_COMMIT_REVIEW \
          AUTOPILOT_VERIFY AUTOPILOT_HEALTHCHECK AUTOPILOT_APP_URL AUTOPILOT_BROWSER_CMD \
          AUTOPILOT_ENV_RESTART_CMD AUTOPILOT_ENV_RESTART_WAIT \
@@ -483,6 +487,12 @@ base_ref() {
   local repo="${1:-$PWD}" b
   b=$(default_branch "$repo")
   if remote_exists "$repo"; then printf 'origin/%s' "$b"; else printf '%s' "$b"; fi
+}
+
+# prod_replay_enabled — true unless AUTOPILOT_PROD_REPLAY=off. In `auto` the
+# 07r prompt itself decides whether the change reaches real traffic.
+prod_replay_enabled() {
+  [[ "${AUTOPILOT_PROD_REPLAY:-auto}" != "off" ]]
 }
 
 # visual_enabled — true unless AUTOPILOT_VISUAL=off. (`auto` and `on` both run the
