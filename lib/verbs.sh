@@ -720,6 +720,72 @@ verb_next() { verb_next_phase; }
 # verb_report <phase> — thin passthrough over report_last (rc and stdout).
 verb_report() { report_last "${1:-}"; }
 
+# Phases the master may send a run back to, and the marker that puts it there.
+# Only the two a root-cause correction re-runs: re-planning when the plan aims at
+# the symptom, and re-implementing when the implementation drifted from a sound
+# plan. Every later phase re-runs on its own once the run moves forward again.
+_VERB_REWIND_TABLE='03-plan research_done
+04-implement plan_approved'
+
+# verb_rewind <phase> <note> — set the run back so <phase> runs again. Refused
+# (rc 3, one JSON error object) when the run has not got past <phase> yet, once
+# the change has reached local main, while a step is in flight, and once the
+# run's rewind budget (AUTOPILOT_REWIND_BUDGET, default 1) is spent. Each rewind
+# is recorded in state.json `.rewinds` with its reason. rc 2 for usage errors.
+verb_rewind() {
+  local phase="${1:-}" note="${2:-}" target cur budget used now tmp
+  target=$(printf '%s\n' "$_VERB_REWIND_TABLE" | awk -v p="$phase" '$1 == p { print $2 }')
+  if [[ -z "$target" ]]; then
+    log_err "autopilot rewind: '$phase' cannot be rewound to — one of: 03-plan 04-implement"
+    return 2
+  fi
+  if [[ -z "$note" ]]; then
+    log_err "autopilot rewind: --note is required — say what the earlier pass got wrong"
+    return 2
+  fi
+  cur=$(state_phase)
+  if ! phase_lt "$target" "$cur"; then
+    jq -nc --arg p "$phase" --arg c "$cur" '{error: "nothing to rewind", phase: $p, current: $c}'
+    return 3
+  fi
+  if ! phase_lt "$cur" local_merge_done; then
+    jq -nc --arg p "$phase" --arg c "$cur" '{error: "past local merge", phase: $p, current: $c}'
+    return 3
+  fi
+  budget="${AUTOPILOT_REWIND_BUDGET:-1}"
+  case "$budget" in ''|*[!0-9]*) budget=1 ;; esac
+  used=$(jq -r '(.rewinds // []) | length' "$WT/.autopilot/state.json" 2>/dev/null) || used=0
+  if [[ "$used" -ge "$budget" ]]; then
+    jq -nc --argjson u "$used" --argjson b "$budget" '{error: "rewind budget spent", used: $u, budget: $b}'
+    return 3
+  fi
+
+  local lease_rc=0
+  step_lease_acquire "rewind" || lease_rc=$?
+  if [[ "$lease_rc" -eq 3 ]]; then
+    jq -nc --arg p "$phase" --argjson f "${_STEP_LEASE_BLOCKED_JSON:-null}" \
+      '{error: "step already running", phase: $p, in_flight: $f}'
+    return 3
+  elif [[ "$lease_rc" -ne 0 ]]; then
+    log_err "autopilot rewind: could not acquire the managed-step lease at $(step_lease_dir "$WT")"
+    return 1
+  fi
+
+  now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+  tmp=$(mktemp)
+  jq --arg t "$target" --arg p "$phase" --arg c "$cur" --arg n "$note" --arg at "$now" \
+    '.phase = $t | .updated_at = $at
+     | .rewinds = ((.rewinds // []) + [{to: $p, from: $c, note: $n, at: $at}])' \
+    "$WT/.autopilot/state.json" > "$tmp" && mv "$tmp" "$WT/.autopilot/state.json"
+  step_lease_release
+  log_info "rewind: $cur → $target ($phase runs next)" >&2
+
+  local nxt
+  nxt=$(verb_next_phase) || nxt=""
+  jq -nc --arg p "$phase" --arg c "$cur" --arg n "$nxt" --argjson left "$((budget - used - 1))" \
+    '{rewound: $p, from: $c, next: (if $n == "" then null else $n end), rewinds_left: $left}'
+}
+
 # _runtime_manifest_for_path <changed-path> — print the nearest package.json at
 # or above a changed path (relative to WT). The root manifest is considered too.
 # This is discovery only: no package-manager command runs here.
@@ -832,8 +898,8 @@ verb_runtime_stop() {
 verb_main() {
   local verb="${1:-}"
   case "$verb" in
-    step|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop) ;;
-    *) log_err "autopilot: unknown verb '$verb' (expected step | status | report | next | runtime-context | runtime-port | runtime-start | runtime-stop)"; return 2 ;;
+    step|rewind|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop) ;;
+    *) log_err "autopilot: unknown verb '$verb' (expected step | rewind | status | report | next | runtime-context | runtime-port | runtime-start | runtime-stop)"; return 2 ;;
   esac
   shift
 
@@ -861,13 +927,13 @@ verb_main() {
     esac
   done
   case "$verb" in
-    step|report|runtime-start)
+    step|rewind|report|runtime-start)
       [[ -n "$phase" ]] || { log_err "autopilot $verb: missing <phase> argument"; return 2; } ;;
     *)
       [[ -z "$phase" ]] || { log_err "autopilot $verb: unexpected argument '$phase'"; return 2; } ;;
   esac
-  if [[ -n "$note" && "$verb" != "step" ]]; then
-    log_err "autopilot $verb: --note is only valid with 'step'"
+  if [[ -n "$note" && "$verb" != "step" && "$verb" != "rewind" ]]; then
+    log_err "autopilot $verb: --note is only valid with 'step' or 'rewind'"
     return 2
   fi
   if [[ "$verb" != "runtime-start" && ( "$runtime_cwd" != "." || -n "$runtime_url" || -n "$runtime_command" ) ]]; then
@@ -928,6 +994,7 @@ verb_main() {
 
   case "$verb" in
     step)   verb_step "$phase" "$note" ;;
+    rewind) verb_rewind "$phase" "$note" ;;
     status) verb_status ;;
     report) verb_report "$phase" ;;
     next)   verb_next ;;

@@ -752,3 +752,78 @@ EOF
   [ "$(echo "$output" | jq -r .session_id)" = "aaaaaaaa-1111-2222-3333-444455556666" ]
   [[ "$(echo "$output" | jq -r .error_tail)" == *"real fixer failure"* ]]
 }
+
+# --- rewind ------------------------------------------------------------------------
+
+@test "verb_rewind: 03-plan sets the run back to research_done and records why" {
+  seed_state implement_done
+  run --separate-stderr verb_rewind 03-plan "the plan masks the symptom; the cause is the 20-row page"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r .rewound)" = "03-plan" ]
+  [ "$(echo "$output" | jq -r .from)" = "implement_done" ]
+  [ "$(echo "$output" | jq -r .next)" = "03-plan" ]
+  [ "$(echo "$output" | jq -r .rewinds_left)" = "0" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "research_done" ]
+  [ "$(jq -r '.rewinds[0].note' "$WT/.autopilot/state.json")" = "the plan masks the symptom; the cause is the 20-row page" ]
+  [ ! -d "$WT/.autopilot/step.lock" ]
+}
+
+@test "verb_rewind: 04-implement sets the run back to plan_approved" {
+  seed_state review_cycle_2_done
+  run --separate-stderr verb_rewind 04-implement "implementation worked around the missing embeddings"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "plan_approved" ]
+  [ "$(echo "$output" | jq -r .next)" = "04-implement" ]
+}
+
+@test "verb_rewind: refuses a phase the run has not got past yet" {
+  seed_state plan_done
+  run --separate-stderr verb_rewind 04-implement "x"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "nothing to rewind" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "plan_done" ]
+}
+
+@test "verb_rewind: refuses once the change has reached local main" {
+  seed_state local_merge_done
+  run --separate-stderr verb_rewind 03-plan "x"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "past local merge" ]
+}
+
+@test "verb_rewind: the budget defaults to one and is configurable" {
+  seed_state implement_done
+  run --separate-stderr verb_rewind 03-plan "first"
+  [ "$status" -eq 0 ]
+  jq '.phase = "implement_done"' "$WT/.autopilot/state.json" > "$TMP/s" && mv "$TMP/s" "$WT/.autopilot/state.json"
+  run --separate-stderr verb_rewind 03-plan "second"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "rewind budget spent" ]
+  AUTOPILOT_REWIND_BUDGET=2 run --separate-stderr verb_rewind 03-plan "second"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.rewinds | length' "$WT/.autopilot/state.json")" = "2" ]
+}
+
+@test "verb_rewind: usage errors for other phases and a missing note" {
+  seed_state implement_done
+  run --separate-stderr verb_rewind 05-review-cycles "x"
+  [ "$status" -eq 2 ]
+  run --separate-stderr verb_rewind 03-plan ""
+  [ "$status" -eq 2 ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "implement_done" ]
+}
+
+@test "verb_rewind: refuses while a step holds the lease" {
+  seed_state implement_done
+  mkdir -p "$WT/.autopilot/step.lock"
+  token=$(_managed_runtime_start_token "$$")
+  jq -nc --argjson pid "$$" --arg token "$token" \
+    '{phase:"05-review-cycles",pid:$pid,start_token:$token,child_pid:null,
+      child_start_token:null,started_at:"now"}' \
+    > "$WT/.autopilot/step.lock/owner.json"
+  run --separate-stderr verb_rewind 03-plan "x"
+  rm -rf "$WT/.autopilot/step.lock"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "step already running" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "implement_done" ]
+}

@@ -4,7 +4,9 @@
 
 **Goal:** <one sentence>
 
-**Architecture:** <2-3 sentences>
+**Architecture:** <divergence from the ticket's diagnosis, or "The ticket's diagnosis holds"> <2-3 sentences>
+
+**Root cause verdict:** <fixed | mitigated | out of reach> — <one sentence>
 
 **Tech Stack:** <key libs>
 

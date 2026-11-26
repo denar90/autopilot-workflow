@@ -115,6 +115,8 @@ Factory:
 Verbs (managed-master control surface — see lib/verbs.sh):
   autopilot step <phase> [--ticket X] [--note "…"]   run exactly one phase
   autopilot status [--ticket X]                      run state, compact JSON
+  autopilot rewind <03-plan|04-implement> [--ticket X] --note "…"
+                                                      send the run back to re-plan or re-implement
   autopilot report <phase> [--ticket X]              last report line of a phase
   autopilot next [--ticket X]                        next phase name
   autopilot runtime-context [--ticket X]             changed files + relevant package scripts
@@ -146,7 +148,7 @@ fi
 # Managed-master verbs: hand off BEFORE the flag loop and exit — a verb must
 # never fall through to the classic pipeline below.
 case "${1:-}" in
-  step|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop)
+  step|rewind|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop)
     verb_main "$@"
     exit $?
     ;;
@@ -357,3 +359,12 @@ log_ok "Autopilot done for $TICKET (phase: $(state_phase))."
 echo "  Worktree: $WT"
 echo "  Branch:   $FINAL_BRANCH"
 echo "  Cost:     \$$(printf '%.4f' "$TOTAL_COST")"
+FINAL_PLAN=$(jq -r '.plan_path // empty' "$WT/.autopilot/state.json" 2>/dev/null || true)
+[[ -n "$FINAL_PLAN" && "$FINAL_PLAN" != /* ]] && FINAL_PLAN="$WT/$FINAL_PLAN"
+FINAL_VERDICT=$(root_cause_verdict "$FINAL_PLAN")
+if [[ -n "$FINAL_VERDICT" ]]; then
+  case "$FINAL_VERDICT" in
+    fixed*) echo "  Root cause: $FINAL_VERDICT" ;;
+    *)      printf '  \033[1;33mRoot cause: %s\033[0m\n' "$FINAL_VERDICT" ;;
+  esac
+fi

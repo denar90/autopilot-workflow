@@ -10,7 +10,11 @@ Verify cwd is `{{WT}}`. If not, exit with error.
 2. Do not pre-read the files the plan mentions. Open a file when you reach the
    task that touches it, and read `.autopilot/research.md` only if the plan
    leaves you without the context to start.
-3. Execute each task in order. After each task:
+3. Execute each task in order, starting at the first task not marked `[DONE]` —
+   on a re-run (the master rewound the run, and its note at the end of this
+   prompt says why), the tasks already done are committed; do not redo them.
+   When a re-run's plan changed an approach a `[DONE]` task already committed,
+   undo that part in a new commit rather than rewriting history. After each task:
    - Run the task's verification command(s) exactly as specified.
    - If a verification fails, debug and fix before moving on.
    - Commit with the message specified in the plan.
@@ -27,6 +31,26 @@ Verify cwd is `{{WT}}`. If not, exit with error.
      auth/security, cross-cutting refactors; or your context is already heavy;
      or you're unsure. **When in doubt, choose phased.**
    The `reason` is mandatory — one honest sentence; it is logged and audited.
+
+## When the cause turns out different
+
+The plan's Architecture names the root cause and a **Root cause verdict**. If
+you find evidence the plan got the cause wrong or incomplete — the data the fix
+depends on is mostly missing, the failing path runs somewhere the plan did not
+look, a test passes only because a fixture hides the real behaviour — do not
+work around it to make the plan's tests pass. That is how a fix ends up aimed at
+the symptom while the cause ships untouched.
+
+- If the real cause can be fixed in this repo within the ticket's scope, fix
+  it, and update the plan's Architecture (cause and verdict) to say what you
+  found and what you changed.
+- If it cannot, finish the plan, then set the verdict to `mitigated` or
+  `out of reach` and name the cause left standing, the evidence, and the
+  follow-up that would remove it. Never leave the verdict reading `fixed` once
+  you know it is not.
+
+The plan file is the record: review, the PR body, and the run's summary all
+read the verdict from it.
 
 Commit discipline: commit only source/test/config files the plan calls for.
 Do NOT create or commit documentation (README, docs/, changelogs, summary .md

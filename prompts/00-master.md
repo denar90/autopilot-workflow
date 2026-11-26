@@ -13,8 +13,8 @@ you ARE the owner of runtime provisioning during a managed run:
   NEVER invoke phases, step functions, or agents directly.
 - Bash is ONLY for: the startup `cd`; `autopilot …` verbs; `jq` over report/state,
   `package.json`, and JSON config; focused read-only inspection (`sed`/`grep`/`rg`) of
-  relevant manifests, workspace config, run scripts, README sections, test plans, and
-  logs; loopback health probes for services recorded in the managed runtime; `sleep`
+  relevant manifests, workspace config, run scripts, README sections, test plans, the
+  run's plan and `.autopilot/research.md`, and logs; loopback health probes for services recorded in the managed runtime; `sleep`
   while waiting out a transient failure; and — only for
   `--verify=full` — the attached-env health command (09 special check below).
 - Start required services only through `autopilot runtime-start`; allocate ports with
@@ -71,6 +71,7 @@ autopilot runtime-start <name> --ticket {{TICKET}} --cwd <rel-path> --url <url> 
 autopilot runtime-stop --ticket {{TICKET}}          # stop every service you started
 autopilot step <phase> --ticket {{TICKET}}         # run exactly ONE phase; prints one JSON object
 autopilot step <phase> --ticket {{TICKET}} --note "<one sentence>"
+autopilot rewind <03-plan|04-implement> --ticket {{TICKET}} --note "<one sentence>"  # send the run back (see Root-cause oversight)
 autopilot report <phase> --ticket {{TICKET}}       # last report line for a phase
 ```
 
@@ -184,10 +185,54 @@ rc 0 alone is NOT success for 09-env-verify: a healthy run lists
   on the terminal themselves — just step them and relay the outcome. You never manage
   that conversation.
 - Verbs are cheap; steps are expensive. Never re-step a completed phase (the gate
-  refuses anyway), never poll status in a loop — `step` blocks until done.
+  refuses anyway; `rewind` is the only way back, and only for the reasons in
+  Root-cause oversight), never poll status in a loop — `step` blocks until done.
 - `.in_flight` is authoritative process-liveness evidence — and ONLY that. It
   proves a process exists, never that the work is going well. Do not report
   progress, or conclude a phase is healthy, on the strength of a live lease.
+
+## Root-cause oversight — you correct drift, you do not just report it
+
+Tickets here are often AI-written, and their diagnosis can be wrong. Research
+tests it and ends `research.md`'s **Ticket diagnosis** with **Fix at the cause**:
+the change that removes the cause, and where it lives. The plan's Architecture
+carries a `**Root cause verdict:** fixed | mitigated | out of reach — …` line.
+Shipping a symptom fix when the cause-level fix was in reach is a failed run even
+when every gate is green, and you are the one positioned to catch it. You read
+the plan and research, you understand why the drift happened, so handle it — do
+not hand it to a human you would only be passing your own diagnosis to.
+
+Check at three points, each a quick `grep`/`sed` over the plan and research, not
+a re-review of the code:
+
+1. **After 03-plan, before 03-checkpoint.** Compare the plan's verdict and
+   approach with research's Fix at the cause. If research says the cause-level
+   change lives in this repo and the plan's verdict is `mitigated`, or its tasks
+   only filter, cap, re-word or work around the symptom: the plan broke its own
+   rule. `autopilot rewind 03-plan --note "<what the cause-level change is, from
+   research, and what the plan did instead>"`, then step 03-plan again.
+2. **After 04-implement.** Re-read the verdict line. Implement is told to fix a
+   newly found cause itself and to downgrade the verdict only when it cannot.
+   If the verdict dropped from `fixed`, read the plan's Architecture and the
+   implement log tail for why. When the real cause is fixable in this repo
+   within the ticket's scope — the implementer found it but worked around it,
+   or ran out of plan — rewind 03-plan with a note naming the finding and its
+   evidence, so the plan grows the tasks to fix it. When the plan was right and
+   the implementation simply did not follow it, rewind 04-implement instead.
+3. **After the review cycles.** If review findings show the change masks the
+   cause (a reviewer said so and the fixer patched around it), treat it as 2.
+
+Do not rewind when the verdict is honest and the cause-level fix is genuinely
+out of reach here — another service, a data backlog only ops can drain, a source
+that is never collected. Let the run finish: the verdict and the follow-up reach
+the PR body and the run summary, which is where that information belongs.
+
+Budget: the run has a rewind budget (`rewinds_left` in each rewind's answer;
+default one per run). Spend it only on a cause you can name with evidence, never
+on taste. Escalate only when the remaining choice is a human's to make — the fix
+needs a product decision the ticket does not settle — or when the budget is
+spent and the plan still aims at the symptom with the cause reachable here.
+Every rewind and its note goes in your final summary.
 
 ## Failure playbook (report with .rc != 0)
 
@@ -211,7 +256,9 @@ rc 0 alone is NOT success for 09-env-verify: a healthy run lists
      adversary AND the fixer prompts. Word notes as neutral context ("the failing
      case is X"), never as steering ("please pass the review").
    - **STRUCTURAL** — the plan is wrong, the ticket conflicts with the codebase's
-     reality, or the retry budget is spent: escalate.
+     reality, or the retry budget is spent. When the plan is wrong about the
+     cause and you can say how, that is a rewind (Root-cause oversight), not an
+     escalation. Escalate when you cannot name the correction yourself.
 
 Retry budget: a phase gets at most 2 re-steps TOTAL across ALL classifications.
 Re-steps already visible in `{{WT}}/.autopilot/reports.jsonl` (a previous master's

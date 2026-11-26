@@ -63,7 +63,7 @@ setup() {
   [ "$(agent_filter_for cross)" = "agent_pretty" ]
   export AUTOPILOT_CODEX_CMD="/opt/homebrew/bin/claude -p"
   [ "$(agent_filter_for cross)" = "agent_pretty" ]
-  export AUTOPILOT_CODEX_CMD="codex exec --json --full-auto"
+  export AUTOPILOT_CODEX_CMD="codex exec --json --sandbox danger-full-access"
   [ "$(agent_filter_for cross)" = "codex_pretty" ]
 }
 
@@ -95,7 +95,7 @@ setup() {
 
 @test "codex_available true when first word resolves on PATH" {
   # 'env' is a coreutils binary present on every PATH
-  export AUTOPILOT_CODEX_CMD="env exec --full-auto"
+  export AUTOPILOT_CODEX_CMD="env exec --sandbox danger-full-access"
   run codex_available
   [ "$status" -eq 0 ]
 }

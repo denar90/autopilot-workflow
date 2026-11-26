@@ -60,25 +60,24 @@
 # : "${AUTOPILOT_CODEX_PRICE_IN:=1.25}"
 # : "${AUTOPILOT_CODEX_PRICE_OUT:=10}"
 
-# Default model for implement/plan/research. claude-opus-4-8 is the top Opus-tier
-# model ($5/$25 per MTok) — strong agentic coding at a much lower cost than the
-# frontier claude-fable-5 ($10/$50). Set claude-fable-5 (or claude-mythos-5 with
-# Project Glasswing access) if you want maximum capability and accept the cost.
-: "${AUTOPILOT_MODEL:=claude-opus-4-8}"
+# Default model for implement. claude-opus-5-5 is the current Opus ($4/$20 per
+# MTok) — strong agentic coding at half the cost of the frontier claude-fable-5-2
+# ($8/$40). Set claude-fable-5-2 if you want maximum capability and accept the cost.
+: "${AUTOPILOT_MODEL:=claude-opus-5-5}"
 
 # Coding agent invocation. Stdin = prompt, stdout = stream.
 : "${AUTOPILOT_AGENT_CMD:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL}"
 
 # Cheaper model for the review cycle (reviewer/adversary/fixer). The 05x loop runs
 # up to 3× per task and is the biggest cost driver; critiquing/patching an existing
-# diff doesn't need the frontier model. claude-opus-4-8 is ~half the cost of fable-5;
-# claude-sonnet-4-6 or claude-haiku-4-5 are cheaper still.
-: "${AUTOPILOT_MODEL_REVIEW:=claude-opus-4-8}"
+# diff doesn't need the frontier model. claude-opus-5-5 is half the cost of fable-5-2;
+# claude-sonnet-5-5 or claude-haiku-5-5 are cheaper still.
+: "${AUTOPILOT_MODEL_REVIEW:=claude-opus-5-5}"
 : "${AUTOPILOT_AGENT_CMD_REVIEW:=claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model $AUTOPILOT_MODEL_REVIEW}"
 
-# Research + plan (02/03). These read and summarize rather than author code, so
-# they track the review tier unless pinned.
-: "${AUTOPILOT_MODEL_RESEARCH:=$AUTOPILOT_MODEL_REVIEW}"
+# Research + plan (02/03). Root cause and the plan get the frontier model; Opus
+# then implements it. Pin claude-opus-5-5 or claude-sonnet-5-5 to cut cost.
+: "${AUTOPILOT_MODEL_RESEARCH:=claude-fable-5-2}"
 
 # Reasoning effort per profile: low|medium|high|xhigh|max. Empty omits --effort
 # and leaves the CLI default (xhigh). Research and the --managed master are
@@ -96,6 +95,10 @@
 # Passed as `claude --agents`, which also overrides same-named plugin agents.
 : "${AUTOPILOT_RESEARCH_LOCATOR_MODEL:=haiku}"
 : "${AUTOPILOT_RESEARCH_ANALYST_MODEL:=sonnet}"
+# The fourth research subagent checks the ticket's own diagnosis against the code
+# (tickets are often AI-written and their stated root cause can be wrong). That
+# is reasoning, not retrieval, so it inherits the research session's model.
+: "${AUTOPILOT_RESEARCH_ROOTCAUSE_MODEL:=inherit}"
 # Set AUTOPILOT_RESEARCH_AGENTS="" to pass no --agents (the phase then uses
 # whatever agent types your harness already provides), or to your own JSON to
 # redefine the fan-out entirely.
@@ -107,7 +110,7 @@
 # CROSS profile runs. Under the balanced Codex preset it defaults empty so the
 # pipeline remains pure Codex; an explicit value is still honored. `--json`
 # keeps the stream renderable by autopilot's filters.
-# : "${AUTOPILOT_CODEX_CMD:=codex exec --json --full-auto}"
+# : "${AUTOPILOT_CODEX_CMD:=codex exec --json --sandbox danger-full-access}"
 
 # Files to symlink from the source repo into the worktree on creation.
 # Newline-separated list of paths relative to the source repo root.
@@ -139,6 +142,13 @@ AUTOPILOT_VERIFY_CMD=""
 # once the fixes are clean, so it's usually ~1 extra finder pass. Set 1 for the
 # leanest run, 3 for migration-heavy changes.
 : "${AUTOPILOT_REVIEW_CYCLES:=2}"
+
+# Managed runs only: how many times the master may send a run back to 03-plan or
+# 04-implement when the work drifted from the root cause (a plan that masks the
+# symptom while the cause-level fix is in this repo, an implementation that
+# worked around a cause it found). Each rewind re-runs that phase and every
+# phase after it, so it costs real money. 0 = never; the master then escalates.
+: "${AUTOPILOT_REWIND_BUDGET:=1}"
 
 # Per-commit review: 'on' reviews each new commit individually (on the review model)
 # after implement, before the review cycle -- catches per-commit issues earlier.
