@@ -149,6 +149,20 @@ EOF
   [ "${AUTOPILOT_VISUAL}" = "auto" ]
 }
 
+@test "config_load defaults AUTOPILOT_PROD_REPLAY to auto and keeps a caller value" {
+  config_load
+  [ "${AUTOPILOT_PROD_REPLAY}" = "auto" ]
+  export AUTOPILOT_PROD_REPLAY=off
+  config_load
+  [ "${AUTOPILOT_PROD_REPLAY}" = "off" ]
+}
+
+@test "prod_replay_enabled is false only for off" {
+  AUTOPILOT_PROD_REPLAY=auto prod_replay_enabled
+  ( unset AUTOPILOT_PROD_REPLAY; prod_replay_enabled )
+  ! AUTOPILOT_PROD_REPLAY=off prod_replay_enabled
+}
+
 @test "config_load defaults AUTOPILOT_APP_CMD to empty" {
   config_load
   [ -z "${AUTOPILOT_APP_CMD}" ]

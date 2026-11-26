@@ -55,7 +55,7 @@ step anything until that lease disappears; wait and re-read status at a low cade
 
 Phase order (bracketed phases exist only while verify is on):
 `01-worktree → 02-research → 03-plan → 03-checkpoint → 04-implement →
-04b-commit-review → 05-review-cycles → 07-visual-verify → 07-checkpoint →
+04b-commit-review → 05-review-cycles → 07-visual-verify → 07r-prod-replay → 07-checkpoint →
 [07a-test-plan → 08-local-merge → 09-env-verify] → 06-merged`.
 01-worktree is already done before you start; a plan-file run starts you at
 04-implement. When in doubt, trust `.next` over this list.

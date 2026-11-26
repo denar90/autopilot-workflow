@@ -6,6 +6,9 @@ Full tool access scoped to {{WT}}.
 
 1. Read `.autopilot/feedback.json`.
 2. For every item with `status == "open"` and `severity != "minor"`: fix it.
+   - A finding that carries a reproduced input (from a probe or the prod
+     replay) is fixed test-first: turn that input into a regression test,
+     watch it fail, then fix.
    - After each fix:
      - Stage and commit with `fix(review-c{{CYCLE}}): <item title>`
      - Update that item in `feedback.json`: set `status` to `"fixed"`, `resolution_sha` to the new commit SHA (`git rev-parse HEAD`), `resolution_note` to a one-sentence summary.

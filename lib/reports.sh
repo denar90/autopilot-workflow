@@ -77,6 +77,7 @@ report_emit() {
     03*)            art=".autopilot/plan.md" ;;
     05*)            art=".autopilot/feedback.json" ;;
     07a*|07b*|07c*) art=".autopilot/test-plan.md" ;;
+    07r*)           art=".autopilot/prod-replay.md" ;;
     09*)            art=".autopilot/test-results.md" ;;
   esac
   if [[ -n "$art" && -f "$wt/$art" ]]; then

@@ -186,6 +186,11 @@ AUTOPILOT_APP_URL=""       # e.g. "http://localhost:3000"
 # verify; off = never run the phase.
 : "${AUTOPILOT_VISUAL:=auto}"
 
+# Prod replay gate (after review, before the PR). auto = the agent decides from
+# the diff whether real production cases must be replayed (read-only, using the
+# repo's prod-replay skill); off = record "Prod replay N/A" and skip it.
+: "${AUTOPILOT_PROD_REPLAY:=auto}"
+
 # Preferred command for visual verification and the isolated light runtime.
 # Leave empty to let the agent select a supported project command from the diff
 # and repo instructions; it will still start only the services the check needs.
