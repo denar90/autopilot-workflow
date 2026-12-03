@@ -57,7 +57,8 @@ _claude_effort_flag() {
 _claude_research_agents_json() {
   jq -nc \
     --arg loc "${AUTOPILOT_RESEARCH_LOCATOR_MODEL:-haiku}" \
-    --arg ana "${AUTOPILOT_RESEARCH_ANALYST_MODEL:-sonnet}" '
+    --arg ana "${AUTOPILOT_RESEARCH_ANALYST_MODEL:-sonnet}" \
+    --arg rc "${AUTOPILOT_RESEARCH_ROOTCAUSE_MODEL:-inherit}" '
     {
       "ap-locator": {
         description: "Locates files, directories, and call sites relevant to a task. Returns paths, not analysis.",
@@ -73,6 +74,11 @@ _claude_research_agents_json() {
         description: "Extracts the conventions and constraints new code must respect.",
         model: $ana,
         prompt: "You extract constraints the new work must respect: type signatures, naming, error handling, lint rules, and test style. Return a short bullet list, every bullet backed by a path:line. Report only what constrains the change described in the brief."
+      },
+      "ap-rootcause": {
+        description: "Traces a reported symptom to its origin in the code and tests the causal claims a ticket makes about it.",
+        model: $rc,
+        prompt: "You find where a symptom actually comes from. Start at the symptom, not at the code the ticket blames: follow the failing path through the code until you reach the point where behaviour first goes wrong. Then judge each claim in the brief as confirmed, refuted, or unverified, each with the path:line that decides it. A plausible culprit that is not on the failing path is refuted. A fix that would only hide the symptom downstream of its source is refuted. Do not argue for the claims and do not argue against them; report what the code shows, and say plainly when it cannot settle a claim. End with the root cause in one or two sentences."
       }
     }'
 }
@@ -95,11 +101,11 @@ config_load() {
   # cached input, so treat PRICE_IN as a blended rate.
   : "${AUTOPILOT_CODEX_PRICE_IN:=}"
   : "${AUTOPILOT_CODEX_PRICE_OUT:=}"
-  : "${AUTOPILOT_MODEL:=claude-opus-4-8}"
+  : "${AUTOPILOT_MODEL:=claude-opus-5-5}"
   # Review-cycle phases (reviewer/adversary/fixer) run on a cheaper model than the
   # primary implement/plan model — they critique and patch an existing diff, which
   # doesn't need the frontier tier. This is the main cost lever for the 05x loop.
-  : "${AUTOPILOT_MODEL_REVIEW:=claude-opus-4-8}"
+  : "${AUTOPILOT_MODEL_REVIEW:=claude-opus-5-5}"
   # Reasoning effort per profile (claude only; codex has its own per-phase matrix
   # in lib/codex.sh). Empty = omit --effort, i.e. whatever the CLI defaults to.
   # research/master default to medium: both are discovery-and-dispatch work, not
@@ -116,12 +122,19 @@ config_load() {
   # plugins. Set AUTOPILOT_RESEARCH_AGENTS= (empty) to pass no --agents at all.
   : "${AUTOPILOT_RESEARCH_LOCATOR_MODEL:=haiku}"
   : "${AUTOPILOT_RESEARCH_ANALYST_MODEL:=sonnet}"
+  # The root-cause check tests the ticket's own diagnosis. It is the one research
+  # subagent doing reasoning rather than retrieval, so it runs on the research
+  # session's model (inherit) unless pinned.
+  : "${AUTOPILOT_RESEARCH_ROOTCAUSE_MODEL:=inherit}"
   # NOTE: AUTOPILOT_AGENT_CMD / AUTOPILOT_AGENT_CMD_REVIEW are derived *after* the
   # .autopilotrc source below, so a repo setting AUTOPILOT_MODEL actually changes the
   # model the agent runs.
   # NOTE: AUTOPILOT_CODEX_CMD (the cross-review command — name is historical,
   # see below) defaults after the .autopilotrc source, because its default
   # depends on AUTOPILOT_AGENT.
+  # Branch/diff base for this run. Empty (default) = the repo's default branch.
+  # Set to a ref (e.g. a dependency's branch) to stack work on top of it.
+  : "${AUTOPILOT_BASE_REF:=}"
   : "${AUTOPILOT_SETUP_CMD:=}"
   # Verification command. EMPTY (default) = the agent discovers it per phase from
   # the repo's own docs and manifests, scoped to the diff — see the discovery
@@ -149,6 +162,10 @@ config_load() {
   : "${AUTOPILOT_COMMIT_REVIEW:=off}"
   # Visual verification: auto (run, but the agent skips non-UI work) | on (always) | off.
   : "${AUTOPILOT_VISUAL:=auto}"
+  # Prod replay gate (07r) after review: auto lets the agent decide from the
+  # diff whether real production cases must be replayed (and find the repo's
+  # prod-replay skill); off records "Prod replay N/A" without running it.
+  : "${AUTOPILOT_PROD_REPLAY:=auto}"
   # Preferred command for visual verification and light isolated verification.
   # Empty → the agent selects a supported project command from the repo.
   : "${AUTOPILOT_APP_CMD:=}"
@@ -241,6 +258,7 @@ config_load() {
       *) AUTOPILOT_CODEX_PRESET=balanced ;;
     esac
     : "${AUTOPILOT_CODEX_BIN:=codex}"
+    : "${AUTOPILOT_CODEX_DEEP_MODEL:=gpt-6-astra}"
     : "${AUTOPILOT_CODEX_SOL_MODEL:=gpt-5.6-sol}"
     : "${AUTOPILOT_CODEX_TERRA_MODEL:=gpt-5.6-terra}"
     : "${AUTOPILOT_CODEX_LUNA_MODEL:=gpt-5.6-luna}"
@@ -299,14 +317,13 @@ config_load() {
       fi
     fi
   else
-    [[ -z "${AUTOPILOT_CODEX_CMD+set}" ]] && AUTOPILOT_CODEX_CMD="codex exec --json --full-auto"
+    [[ -z "${AUTOPILOT_CODEX_CMD+set}" ]] && AUTOPILOT_CODEX_CMD="codex exec --json --sandbox ${AUTOPILOT_CODEX_SANDBOX:-danger-full-access}"
   fi
 
-  # Research/plan are discovery phases: they read and summarize rather than write
-  # code, so they track the cheaper review tier unless pinned — same precedent as
-  # AUTOPILOT_MASTER_MODEL below. Defaulted here (not before the rc source) so a
-  # repo lowering AUTOPILOT_MODEL_REVIEW carries research down with it.
-  : "${AUTOPILOT_MODEL_RESEARCH:=$AUTOPILOT_MODEL_REVIEW}"
+  # Research/plan decide what the fix is — root cause and plan — so they get the
+  # frontier model; implement and review then execute that plan on Opus. Pin
+  # AUTOPILOT_MODEL_RESEARCH to drop research back to a cheaper tier.
+  : "${AUTOPILOT_MODEL_RESEARCH:=claude-fable-5-2}"
   # --effort / --agents are claude-CLI flags. Under codex the AGENT_CMD* vars are
   # already set above (`:=` no-ops) and its own matrix owns effort + subagents, so
   # these fragments are computed but never reach a codex command.
@@ -383,15 +400,18 @@ config_load() {
          AUTOPILOT_EFFORT_RESEARCH AUTOPILOT_EFFORT_MASTER \
          AUTOPILOT_RESEARCH_AGENTS \
          AUTOPILOT_RESEARCH_LOCATOR_MODEL AUTOPILOT_RESEARCH_ANALYST_MODEL \
+         AUTOPILOT_RESEARCH_ROOTCAUSE_MODEL \
          AUTOPILOT_MASTER_MODEL AUTOPILOT_AGENT_CMD_MASTER \
          AUTOPILOT_AGENT AUTOPILOT_CODEX_CMD AUTOPILOT_CODEX_MODEL \
          AUTOPILOT_CODEX_PRICE_IN AUTOPILOT_CODEX_PRICE_OUT AUTOPILOT_CODEX_SANDBOX \
          AUTOPILOT_CODEX_PRESET AUTOPILOT_CODEX_BIN AUTOPILOT_CODEX_SOL_MODEL \
+         AUTOPILOT_CODEX_DEEP_MODEL \
          AUTOPILOT_CODEX_TERRA_MODEL AUTOPILOT_CODEX_LUNA_MODEL \
          AUTOPILOT_TEST_CONCURRENCY \
+         AUTOPILOT_BASE_REF \
          AUTOPILOT_SETUP_CMD AUTOPILOT_VERIFY_CMD AUTOPILOT_SYMLINKS \
          AUTOPILOT_MODE AUTOPILOT_DEFAULT_ACTION \
-         AUTOPILOT_VISUAL AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
+         AUTOPILOT_VISUAL AUTOPILOT_PROD_REPLAY AUTOPILOT_APP_CMD AUTOPILOT_REVIEW_CYCLES \
          AUTOPILOT_REVIEW_MODE AUTOPILOT_COMMIT_REVIEW \
          AUTOPILOT_VERIFY AUTOPILOT_HEALTHCHECK AUTOPILOT_APP_URL AUTOPILOT_BROWSER_CMD \
          AUTOPILOT_ENV_RESTART_CMD AUTOPILOT_ENV_RESTART_WAIT \
@@ -465,9 +485,24 @@ default_branch() {
 # `<default-branch>`. Centralizes the remote-vs-local choice for worktree creation,
 # review base, and commit counting.
 base_ref() {
+  # An explicit base pins BOTH what this ticket branches from and what every
+  # review diffs against. The factory sets it to a dependency's branch so a
+  # stacked ticket can start before its parent's PR merges; because review
+  # phases derive BASE_SHA from here, each review then sees only its own
+  # ticket's commits instead of re-reviewing every parent in the stack.
+  if [[ -n "${AUTOPILOT_BASE_REF:-}" ]]; then
+    printf '%s' "$AUTOPILOT_BASE_REF"
+    return 0
+  fi
   local repo="${1:-$PWD}" b
   b=$(default_branch "$repo")
   if remote_exists "$repo"; then printf 'origin/%s' "$b"; else printf '%s' "$b"; fi
+}
+
+# prod_replay_enabled — true unless AUTOPILOT_PROD_REPLAY=off. In `auto` the
+# 07r prompt itself decides whether the change reaches real traffic.
+prod_replay_enabled() {
+  [[ "${AUTOPILOT_PROD_REPLAY:-auto}" != "off" ]]
 }
 
 # visual_enabled — true unless AUTOPILOT_VISUAL=off. (`auto` and `on` both run the

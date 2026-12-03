@@ -61,7 +61,8 @@ EOF
   # read identifier/title/url — work without a Linear ticket.
   local ticket_tmp; ticket_tmp=$(mktemp)
   jq -n --arg s "$slug" --arg f "$(basename "$plan_src")" \
-    '{identifier:$s, title:$s, description:("Autopilot plan-file run from " + $f), url:""}' \
+    '{identifier:$s, title:$s, description:("Autopilot plan-file run from " + $f), url:"",
+      comments:{nodes:[]}}' \
     > "$ticket_tmp"
   mv -f "$ticket_tmp" "$WT/.autopilot/ticket.json"
 

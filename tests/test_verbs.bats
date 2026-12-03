@@ -374,7 +374,8 @@ commit_review_done 05-review-cycles
 review_cycle_1_done 05-review-cycles
 review_cycle_2_done 07-visual-verify
 review_cycle_3_done 07-visual-verify
-visual_verify_done 07-checkpoint
+visual_verify_done 07r-prod-replay
+prod_replay_done 07-checkpoint
 review_approved 07a-test-plan
 test_plan_done 08-local-merge
 local_merge_done 09-env-verify
@@ -673,4 +674,277 @@ EOF
     "$LIB_DIR/../bin/autopilot" factory status https://linear.app/x/project/demo-abc123def456
   [ "$status" -eq 0 ]
   [ "$output" = $'status\nhttps://linear.app/x/project/demo-abc123def456' ]
+}
+
+@test "a failing shell step's output reaches the report instead of a null tail" {
+  # 06-merged pushes and opens the PR in shell, so it has no run_phase log. Its
+  # failures used to report rc 1 with error_tail null, leaving the master to
+  # re-step blind — which is what lost TRA-1949's PR for a whole run.
+  seed_state env_verify_done 0 feat
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_merged() { echo 'pushing feature/tra-9'; echo 'remote: no commits between base and head' >&2; exit 1; }
+    verb_step 06-merged"
+  [ "$status" -eq 1 ]
+  [ "$(echo "$output" | jq -r .rc)" = "1" ]
+  tail_txt=$(echo "$output" | jq -r .error_tail)
+  [ "$tail_txt" != null ]
+  [[ "$tail_txt" == *"no commits between base and head"* ]]
+  # And the capture is on disk for `tail -100`, which the failure playbook sends
+  # the master to next.
+  [[ "$(cat "$WT/.autopilot/logs/06-merged.step.log")" == *"pushing feature/tra-9"* ]]
+}
+
+@test "capturing a step's output does not swallow its exit code" {
+  seed_state env_verify_done 0 feat
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_merged() { echo noise; exit 7; }
+    verb_step 06-merged"
+  # tee in a pipeline would report tee's rc 0 here; the process substitution
+  # keeps the step's own status.
+  [ "$status" -eq 7 ]
+  [ "$(echo "$output" | jq -r .rc)" = "7" ]
+}
+
+@test "an agent phase keeps its own log, which carries the session id" {
+  seed_state plan_approved 0 feat
+  printf '{"session_id":"11111111-2222-3333-4444-555555555555"}\nboom\n' \
+    > "$WT/.autopilot/logs/04-implement.log"
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_implement() { echo 'display only'; exit 1; }
+    verb_step 04-implement"
+  [ "$status" -eq 1 ]
+  # The run_phase log wins over the display capture: only it holds the id a
+  # resumed phase needs.
+  [ "$(echo "$output" | jq -r .session_id)" = "11111111-2222-3333-4444-555555555555" ]
+  [[ "$(echo "$output" | jq -r .error_tail)" == *boom* ]]
+}
+
+@test "each attempt's tail describes that attempt, not the previous one" {
+  seed_state env_verify_done 0 feat
+  printf 'stale failure from an earlier attempt\n' > "$WT/.autopilot/logs/06-merged.step.log"
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_merged() { echo 'fresh failure'; exit 1; }
+    verb_step 06-merged"
+  [[ "$(echo "$output" | jq -r .error_tail)" == *"fresh failure"* ]]
+  [[ "$(echo "$output" | jq -r .error_tail)" != *stale* ]]
+}
+
+@test "the aggregate review phase's own capture never shadows a subphase log" {
+  # 05-review-cycles.step.log matches the 05*.log glob and is always the newest,
+  # so without filtering it would replace the sub-phase log that actually holds
+  # the session id and the failure.
+  seed_state commit_review_done
+  printf '%s\n' '{"type":"system","session_id":"aaaaaaaa-1111-2222-3333-444455556666"}' 'real fixer failure' \
+    > "$WT/.autopilot/logs/05c-fixer.log"
+  run --separate-stderr bash -c "set -euo pipefail
+    $SRCS
+    export WT='$WT' TICKET=TRA-9
+    step_review_cycles() { echo 'display chatter'; exit 1; }
+    verb_step 05-review-cycles"
+  [ "$status" -eq 1 ]
+  [ "$(echo "$output" | jq -r .session_id)" = "aaaaaaaa-1111-2222-3333-444455556666" ]
+  [[ "$(echo "$output" | jq -r .error_tail)" == *"real fixer failure"* ]]
+}
+
+# --- rewind ------------------------------------------------------------------------
+
+@test "verb_rewind: 03-plan sets the run back to research_done and records why" {
+  seed_state implement_done
+  run --separate-stderr verb_rewind 03-plan "the plan masks the symptom; the cause is the 20-row page"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r .rewound)" = "03-plan" ]
+  [ "$(echo "$output" | jq -r .from)" = "implement_done" ]
+  [ "$(echo "$output" | jq -r .next)" = "03-plan" ]
+  [ "$(echo "$output" | jq -r .rewinds_left)" = "0" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "research_done" ]
+  [ "$(jq -r '.rewinds[0].note' "$WT/.autopilot/state.json")" = "the plan masks the symptom; the cause is the 20-row page" ]
+  [ ! -d "$WT/.autopilot/step.lock" ]
+}
+
+@test "verb_rewind: 04-implement sets the run back to plan_approved" {
+  seed_state review_cycle_2_done
+  run --separate-stderr verb_rewind 04-implement "implementation worked around the missing embeddings"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "plan_approved" ]
+  [ "$(echo "$output" | jq -r .next)" = "04-implement" ]
+}
+
+@test "verb_rewind: refuses a phase the run has not got past yet" {
+  seed_state plan_done
+  run --separate-stderr verb_rewind 04-implement "x"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "nothing to rewind" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "plan_done" ]
+}
+
+@test "verb_rewind: refuses once the change has reached local main" {
+  seed_state local_merge_done
+  run --separate-stderr verb_rewind 03-plan "x"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "past local merge" ]
+}
+
+@test "verb_rewind: the budget defaults to one and is configurable" {
+  seed_state implement_done
+  run --separate-stderr verb_rewind 03-plan "first"
+  [ "$status" -eq 0 ]
+  jq '.phase = "implement_done"' "$WT/.autopilot/state.json" > "$TMP/s" && mv "$TMP/s" "$WT/.autopilot/state.json"
+  run --separate-stderr verb_rewind 03-plan "second"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "rewind budget spent" ]
+  AUTOPILOT_REWIND_BUDGET=2 run --separate-stderr verb_rewind 03-plan "second"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.rewinds | length' "$WT/.autopilot/state.json")" = "2" ]
+}
+
+@test "verb_rewind: usage errors for other phases and a missing note" {
+  seed_state implement_done
+  run --separate-stderr verb_rewind 05-review-cycles "x"
+  [ "$status" -eq 2 ]
+  run --separate-stderr verb_rewind 03-plan ""
+  [ "$status" -eq 2 ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "implement_done" ]
+}
+
+@test "verb_rewind: refuses while a step holds the lease" {
+  seed_state implement_done
+  mkdir -p "$WT/.autopilot/step.lock"
+  token=$(_managed_runtime_start_token "$$")
+  jq -nc --argjson pid "$$" --arg token "$token" \
+    '{phase:"05-review-cycles",pid:$pid,start_token:$token,child_pid:null,
+      child_start_token:null,started_at:"now"}' \
+    > "$WT/.autopilot/step.lock/owner.json"
+  run --separate-stderr verb_rewind 03-plan "x"
+  rm -rf "$WT/.autopilot/step.lock"
+  [ "$status" -eq 3 ]
+  [ "$(echo "$output" | jq -r .error)" = "step already running" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "implement_done" ]
+}
+
+# --- prod replay gate ------------------------------------------------------------
+
+_replay_repo() {
+  git init -q "$WT"
+  git -C "$WT" symbolic-ref HEAD refs/heads/main
+  git -C "$WT" config user.email test@test
+  git -C "$WT" config user.name test
+  printf 'base\n' > "$WT/tracked.txt"
+  git -C "$WT" add tracked.txt
+  git -C "$WT" commit -q -m base
+  git -C "$WT" checkout -q -b feat
+  printf 'change\n' >> "$WT/tracked.txt"
+  git -C "$WT" commit -q -am change
+  seed_state visual_verify_done 0 feat
+  echo '{"cycles":[],"items":[]}' > "$WT/.autopilot/feedback.json"
+}
+
+@test "step_prod_replay off records N/A without running an agent" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=off
+  run_phase() { printf '%s\n' "$1" >> "$TMP/phases"; }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ ! -e "$TMP/phases" ]
+  grep -q '^Prod replay N/A:' "$WT/.autopilot/prod-replay.md"
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "prod_replay_done" ]
+}
+
+@test "step_prod_replay clean pass runs the replay once" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    printf '## Prod replay\n\n| case | base | branch |\n' > "$WT/.autopilot/prod-replay.md"
+  }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/phases")" = "07r-prod-replay" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "prod_replay_done" ]
+}
+
+@test "step_prod_replay fails when the agent writes no result" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() { :; }
+  run step_prod_replay
+  [ "$status" -ne 0 ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "visual_verify_done" ]
+}
+
+@test "step_prod_replay does not trust a stale result from an earlier run" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  printf 'Prod replay N/A: stale\n' > "$WT/.autopilot/prod-replay.md"
+  run_phase() { :; }
+  run step_prod_replay
+  [ "$status" -ne 0 ]
+}
+
+@test "step_prod_replay sends a regression to the fixer and replays again" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    local fb="$WT/.autopilot/feedback.json"
+    case "$1" in
+      07r-prod-replay)
+        printf '## Prod replay\n' > "$WT/.autopilot/prod-replay.md"
+        if [[ ! -e "$TMP/replayed" ]]; then
+          touch "$TMP/replayed"
+          jq '.items += [{id:"p-001",source:"prod-replay",status:"open"}]' "$fb" > "$fb.t" && mv "$fb.t" "$fb"
+        fi ;;
+      05c-fixer)
+        jq '(.items[] | select(.id=="p-001") | .status) = "fixed"' "$fb" > "$fb.t" && mv "$fb.t" "$fb" ;;
+    esac
+  }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ "$(paste -sd, "$TMP/phases")" = "07r-prod-replay,05c-fixer,07r-prod-replay" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "prod_replay_done" ]
+}
+
+@test "step_prod_replay stops before the PR when a regression survives the fixer" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    local fb="$WT/.autopilot/feedback.json"
+    if [[ "$1" == 07r-prod-replay ]]; then
+      printf '## Prod replay\n' > "$WT/.autopilot/prod-replay.md"
+      jq '.items += [{id:"p-x",source:"prod-replay",status:"open"}]' "$fb" > "$fb.t" && mv "$fb.t" "$fb"
+    fi
+  }
+  run step_prod_replay
+  [ "$status" -ne 0 ]
+  [ "$(paste -sd, "$TMP/phases")" = "07r-prod-replay,05c-fixer,07r-prod-replay" ]
+  [ "$(jq -r .phase "$WT/.autopilot/state.json")" = "visual_verify_done" ]
+}
+
+@test "step_prod_replay ignores open items from other sources" {
+  _replay_repo
+  export AUTOPILOT_PROD_REPLAY=auto
+  fb="$WT/.autopilot/feedback.json"
+  jq '.items += [{id:"c2-r-001",source:"reviewer",status:"open"}]' "$fb" > "$fb.t" && mv "$fb.t" "$fb"
+  run_phase() {
+    printf '%s\n' "$1" >> "$TMP/phases"
+    printf 'Prod replay N/A: docs only\n' > "$WT/.autopilot/prod-replay.md"
+  }
+  run step_prod_replay
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/phases")" = "07r-prod-replay" ]
+}
+
+@test "prompts/07r-prod-replay.md renders with no leftover placeholders" {
+  export WT TICKET=TRA-9 BASE_SHA=b HEAD_SHA=h CYCLE=1
+  render_prompt "$LIB_DIR/../prompts/07r-prod-replay.md" "$TMP/out.md"
+  ! grep -q '{{' "$TMP/out.md"
+  grep -q 'prod-replay.md' "$TMP/out.md"
 }

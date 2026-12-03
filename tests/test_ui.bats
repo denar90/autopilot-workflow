@@ -114,3 +114,27 @@ EOF
   [[ "$out" == *"dropped=1"* ]]
   rm -f "$tmp"
 }
+
+@test "root_cause_verdict reads the plan's verdict line and strips its markdown" {
+  plan="$BATS_TEST_TMPDIR/plan.md"
+  printf '# Plan\n\n**Architecture:** The ticket blames X.\n**Root cause verdict:** mitigated — the `embed` backlog stays\n\n## Task 1\n**Root cause verdict:** fixed\n' > "$plan"
+  run root_cause_verdict "$plan"
+  [ "$status" -eq 0 ]
+  [ "$output" = "mitigated — the embed backlog stays" ]
+}
+
+@test "root_cause_verdict accepts a bulleted verdict line" {
+  plan="$BATS_TEST_TMPDIR/plan.md"
+  printf -- '- **Root cause verdict:** out of reach — no company-post source\n' > "$plan"
+  run root_cause_verdict "$plan"
+  [ "$output" = "out of reach — no company-post source" ]
+}
+
+@test "root_cause_verdict is silent for a plan without one, or no plan at all" {
+  plan="$BATS_TEST_TMPDIR/plan.md"
+  printf '# Plan\n\n**Architecture:** none here.\n' > "$plan"
+  run root_cause_verdict "$plan"
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  run root_cause_verdict "$BATS_TEST_TMPDIR/missing.md"
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+}

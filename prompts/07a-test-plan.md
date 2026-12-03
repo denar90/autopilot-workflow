@@ -6,8 +6,11 @@ Write a **manual test plan** a human (or a browser agent) can follow to verify t
 change end-to-end. The plan must use the smallest runnable environment that proves
 the change. The ONLY file you write is `.autopilot/test-plan.md`.
 
-1. Read the acceptance criteria: `.autopilot/ticket.json` `.description` (and any
-   `.criteria_images` under `.autopilot/criteria/`), or the plan at `.autopilot/plan.md`.
+1. Read the acceptance criteria: `.autopilot/ticket.json` `.description` plus
+   `.comments.nodes` (oldest first — a later comment supersedes the description
+   where they conflict, and revised criteria usually land there), and any
+   `.criteria_images` under `.autopilot/criteria/`. For a plan-file run, read
+   `.autopilot/plan.md` instead.
 2. Review what changed: `git diff {{BASE_SHA}}..{{HEAD_SHA}}` — focus the plan on the
    user-facing behavior this change adds or fixes, plus the obvious regression risks.
 3. Inspect the repository's own instructions and runnable entry points (`README`,

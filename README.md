@@ -123,19 +123,22 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_AGENT` | `claude` | `claude` \| `codex` — which CLI runs the primary/review/master phases (garbage → `claude`). See [Agents](#agents). |
 | `AUTOPILOT_AGENT_CMD` | `claude -p --output-format=stream-json --model $AUTOPILOT_MODEL` | Coding-agent CLI. Reads prompt on stdin. Balanced Codex phases bypass this string and use the safe built-in dispatcher; setting a custom command opts Codex into the legacy/custom path unless the preset is explicitly pinned. |
 | `AUTOPILOT_CODEX_PRESET` | `balanced` under Codex | `balanced`: built-in per-phase models/effort and fan-out limits, persisted per run. `custom`/`legacy`: historical `AUTOPILOT_AGENT_CMD*` behavior. Existing Codex MCP/plugins remain enabled in all modes. |
+| `AUTOPILOT_CODEX_DEEP_MODEL` | `gpt-6-astra` | Premium tier for the context-accumulating phases (`03-plan`, `04-implement`, `05c-fixer`). Set it to `$AUTOPILOT_CODEX_SOL_MODEL` to opt out. |
 | `AUTOPILOT_CODEX_SOL_MODEL` / `_TERRA_MODEL` / `_LUNA_MODEL` | `gpt-5.6-sol` / `gpt-5.6-terra` / `gpt-5.6-luna` | Models used by the balanced phase matrix. |
 | `AUTOPILOT_TEST_CONCURRENCY` | `2` | Managed Codex laptop ceiling (clamped 1–8). Passed to Turbo/Vitest/affected-test wrappers and rendered into worker prompts as explicit Turbo/Jest/Vitest limits. Claude commands are unchanged. |
-| `AUTOPILOT_CODEX_CMD` | `codex exec --json --full-auto` with Claude primary; empty with balanced Codex | Historical second-model cross-review seam. Balanced Codex stays pure Codex and does not auto-launch Claude. An explicit command remains supported. |
+| `AUTOPILOT_CODEX_CMD` | `codex exec --json --sandbox danger-full-access` with Claude primary; empty with balanced Codex | Historical second-model cross-review seam. Balanced Codex stays pure Codex and does not auto-launch Claude. An explicit command remains supported. |
 | `AUTOPILOT_CODEX_MODEL` | (none) | Legacy single-model override. Setting it selects the custom command path unless `AUTOPILOT_CODEX_PRESET=balanced` is explicit. |
 | `AUTOPILOT_CODEX_PRICE_IN` / `_OUT` | (none) | USD per **million** input/output tokens for codex phases (codex reports tokens, not dollars). Both empty (default) → codex phases add $0 to `total_cost_usd`. `input_tokens` includes cached input — use a blended input rate. |
-| `AUTOPILOT_MODEL` | `claude-opus-4-8` | Model for implement. Top Opus-tier ($5/$25). Set `claude-fable-5` for the frontier model (2× cost), or `claude-mythos-5` with Project Glasswing access. |
-| `AUTOPILOT_MODEL_REVIEW` | `claude-opus-4-8` | Cheaper model for the review cycle (reviewer/adversary/fixer). Try `claude-sonnet-4-6` to cut further. |
-| `AUTOPILOT_MODEL_RESEARCH` | `$AUTOPILOT_MODEL_REVIEW` | Model for research + plan. They read and summarize rather than author code, so they track the review tier unless pinned. |
+| `AUTOPILOT_MODEL` | `claude-opus-5-5` | Model for implement. Current Opus ($4/$20). Set `claude-fable-5-2` for the frontier model (2× cost). |
+| `AUTOPILOT_MODEL_REVIEW` | `claude-opus-5-5` | Model for the review cycle (reviewer/adversary/fixer). Try `claude-sonnet-5-5` to cut further. |
+| `AUTOPILOT_MODEL_RESEARCH` | `claude-fable-5-2` | Model for research + plan: root cause and the plan get the frontier model ($8/$40); Opus then implements it. Pin `claude-opus-5-5` or `claude-sonnet-5-5` to cut cost. |
 | `AUTOPILOT_EFFORT` / `_REVIEW` / `_RESEARCH` / `_MASTER` | (none) / (none) / `medium` / `medium` | Reasoning effort per profile — one of `low`, `medium`, `high`, `xhigh`, `max`. **Claude only**; codex has its own per-phase matrix. Empty omits `--effort`, leaving the CLI default (`xhigh`). Research and the master are discovery-and-dispatch work, so they default down. Anything outside the five levels omits the flag rather than failing the phase. |
 | `AUTOPILOT_RESEARCH_LOCATOR_MODEL` | `haiku` | Model for the `ap-locator` research subagent (pure Glob/Grep file location). |
 | `AUTOPILOT_RESEARCH_ANALYST_MODEL` | `sonnet` | Model for the `ap-patterns` / `ap-analyst` research subagents (snippet + convention extraction). |
+| `AUTOPILOT_RESEARCH_ROOTCAUSE_MODEL` | `inherit` | Model for the `ap-rootcause` research subagent, which tests the ticket's stated root cause against the code. `inherit` = the research session's model. |
 | `AUTOPILOT_RESEARCH_AGENTS` | (derived JSON) | The `claude --agents` payload defining those three subagents. Overrides same-named plugin agents. Set it **empty** to pass no `--agents` at all; set your own JSON to redefine the fan-out. |
 | `AUTOPILOT_MASTER_MODEL` | `$AUTOPILOT_MODEL_REVIEW` | Model for the `--managed` master session — a conductor, not a code writer, so it tracks the review tier unless pinned. To change the master's *command*, override `AUTOPILOT_AGENT_CMD_MASTER` — but that replaces the whole command **including** the `env BASH_DEFAULT_TIMEOUT_MS=… BASH_MAX_TIMEOUT_MS=…` prefix and `--max-turns 100`; carry them along or hour-long steps get auto-backgrounded mid-run. |
+| `AUTOPILOT_REWIND_BUDGET` | `1` | How many times the managed master may rewind a run to 03-plan or 04-implement to correct root-cause drift. `0` disables it. |
 | `AUTOPILOT_REVIEW_CYCLES` | `2` | Max review cycles (clamped 1–3). Default `2` re-reviews the fixer's output (early-exit stops once fixes are clean, so it's usually ~1 extra finder pass). Set `1` for the leanest run, `3` for migration-heavy changes. |
 | `AUTOPILOT_REVIEW_MODE` | `agent` | `agent`: the implement agent picks inline vs phased review per task (writes `.review` to state.json). `inline`: always resume the implement session with codex as the independent finder. `phased`: always the classic reviewer→adversary→codex→fixer phases. Inline needs codex on PATH + a resumable session, else falls back to phased. |
 | `AUTOPILOT_COMMIT_REVIEW` | `off` | `on` reviews each new commit individually (on `AUTOPILOT_MODEL_REVIEW`) after implement, before the review cycle. Catches per-commit issues earlier; N extra calls (capped at 20), so it's opt-in. |
@@ -144,6 +147,7 @@ See `.autopilotrc.example`. Per-project config lives in `.autopilotrc` in each r
 | `AUTOPILOT_METRICS_SINK` | (none) | Command the record is piped to (PostHog/Langfuse/webhook exporter). |
 | `AUTOPILOT_VERIFY_CMD` | (none) | Pin the verification command. **Empty (default): the agent derives it per phase** from the repo's own docs (`CLAUDE.md`/`AGENTS.md`, README) and manifests (`package.json` scripts, Makefile…), scoped to the diff — see [Verification](#verification). Set it to force one command; `--verify=full`'s merged-main gate is bash, not an agent, so it **skips with a warning** unless this is set. |
 | `AUTOPILOT_VISUAL` | `auto` | Visual verification of UI tasks (after review, before merge). `auto` = run but skip non-UI changes; `on` = always; `off` = never. |
+| `AUTOPILOT_PROD_REPLAY` | `auto` | Prod replay gate after review, before the PR. `auto` = the agent decides from the diff and uses the repo's `prod-replay` skill; `off` = record `Prod replay N/A` without running it. |
 | `AUTOPILOT_APP_CMD` | (none) | Preferred lightweight app command for visual/light verification. Empty → agent selects a supported project command from the diff and repo instructions. |
 | `AUTOPILOT_VERIFY` | `off` | `light` (bare `--verify`): test plan → smallest isolated worktree runtime → browser/API/command run; no merge. `full` (`--verify=full`): guarded local-main merge + verify gate + attached-env run. Legacy `on` = light. |
 | `AUTOPILOT_HEALTHCHECK` | (none) | Full mode only: command that exits 0 when the attached `/dev-setup` env is up (e.g. `curl -fsS localhost:3000/health`). |
@@ -171,8 +175,9 @@ Balanced model matrix:
 | --- | --- | --- |
 | Managed master | Luna / medium | off |
 | Research | Sol / high | at most two Terra / medium helpers |
-| Plan + implementation | Sol / high | off |
-| Primary reviewer + fixer + merge resolution | Sol / high | off |
+| Plan + implementation | Deep / high | off |
+| Fixer | Deep / high | off |
+| Primary reviewer + inline review + merge resolution | Sol / high | off |
 | Commit review + adversary + visual/runtime verification | Terra / high | off |
 | Test-plan passes + PR body | Terra / medium | off |
 
@@ -196,6 +201,7 @@ Minimal pure-codex `.autopilotrc`:
 ```bash
 : "${AUTOPILOT_AGENT:=codex}"
 # balanced is automatic; optional tier overrides:
+# : "${AUTOPILOT_CODEX_DEEP_MODEL:=gpt-6-astra}"
 # : "${AUTOPILOT_CODEX_SOL_MODEL:=gpt-5.6-sol}"
 # : "${AUTOPILOT_CODEX_TERRA_MODEL:=gpt-5.6-terra}"
 # : "${AUTOPILOT_CODEX_LUNA_MODEL:=gpt-5.6-luna}"
@@ -249,6 +255,12 @@ After review converges, the `visual-verify` phase checks UI work against the tic
 - **Findings:** unmet criteria become `open` items (`source:"visual"`) the fixer addresses, then it re-verifies (bounded to 2 passes). A `.autopilot/visual-report.md` and the screenshots are surfaced at the review checkpoint.
 
 Requires the worktree agent to have browser tooling (the `webapp-testing`/`dev-browser` skill or a Playwright MCP) and a launchable app. It's advisory — a phase error warns and continues rather than aborting the run.
+
+### Review probes and the prod replay gate
+
+The reviewer, adversary and codex passes do not stop at reading the diff. When a change adds or changes a guard (a size, count or rate limit, a validator, a parser check), they build inputs that try to get past it and run them against the real code in `.autopilot/probe/`. They list every entry point that must enforce the new rule, including callers outside the diff, and check that each comment the diff adds is true. A finding with a reproduced input is fixed test-first and is never dropped as noise.
+
+After review and visual verification, the `07r-prod-replay` phase (`AUTOPILOT_PROD_REPLAY=auto|off`) decides from the diff whether the change alters what real production traffic gets back. If it does, the phase replays real cases read-only against base and branch, following the repo's `prod-replay` skill. It writes `.autopilot/prod-replay.md`: a table, `Prod replay N/A: <reason>`, or `Prod replay BLOCKED: <missing access>`. A regression becomes an open finding. The fixer runs once and the replay runs again; if the regression is still there, the run stops before a PR is opened. The PR body copies the result into a `## Prod replay` section and checks each of its claims against the code. If the ticket title overstates what the PR does, the PR gets its own title.
 
 ### Verify pipeline (`--verify` / `--verify=full`)
 
@@ -336,6 +348,7 @@ The master's control surface — equally usable by hand to drive or inspect any 
 | `autopilot runtime-port [--ticket X]` | Find an unused loopback port for immediate managed use | Port number |
 | `autopilot runtime-start <name> --ticket X --cwd <relative-path> --url <url> --command "<command>"` | Start a foreground command selected from project docs/scripts, detach it, and record PID identity + log + URL | One compact service JSON object |
 | `autopilot runtime-stop [--ticket X]` | Stop identity-matching managed process trees and close the runtime lease | Compact runtime summary JSON |
+| `autopilot rewind <03-plan\|04-implement> [--ticket X] --note "…"` | Send the run back to re-plan or re-implement when the work drifted from the root cause. Refused past local merge, while a step runs, or once `AUTOPILOT_REWIND_BUDGET` (default 1) is spent | `{rewound, from, next, rewinds_left}` or `{error, …}` |
 
 Contract:
 
@@ -451,7 +464,7 @@ a full `AUTOPILOT_AGENT=claude|codex|aider` selector for the *primary* agent is 
 natural next step.
 
 - **Pretty filter** (`lib/agent.sh::agent_pretty`) — currently parses Claude's `stream-json` schema (`{"type":"assistant","message":{"content":[...]}}`). Non-JSON lines already pass through verbatim, so dropping `--output-format=stream-json` from `AUTOPILOT_AGENT_CMD` gives you the agent's native streaming UI for free. A proper fix is per-agent filters dispatched by the new env var.
-- **Permission flag** — `--permission-mode bypassPermissions` is Claude-Code syntax. Codex uses `--full-auto`; aider auto-approves by default.
+- **Permission flag** — `--permission-mode bypassPermissions` is Claude-Code syntax. Codex uses `--sandbox danger-full-access` (`--full-auto` was removed from recent codex CLIs); aider auto-approves by default.
 
 ### Prompt portability
 

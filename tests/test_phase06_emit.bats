@@ -113,6 +113,131 @@ _phase06_stubs() {  # shared stubs: real dir, fake git that rejects `push`
   [ ! -f "$BATS_TEST_TMPDIR/emit" ]
 }
 
+# The validated base must reach repo pre-push hooks: turbo's `--affected`
+# compares against local main by default and fails hard ("multiple merge bases
+# found") when local main has diverged. Phase06 pins TURBO_SCM_BASE to the base
+# it already validated against.
+@test "phase06_merge_or_pr exports TURBO_SCM_BASE=merge-base for push hooks" {
+  _phase06_stubs
+  git() {
+    case "$*" in
+      *push*)       echo "${TURBO_SCM_BASE:-unset}" > "$BATS_TEST_TMPDIR/scm_base"; return 0 ;;
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)            return 0 ;;
+    esac
+  }
+  export _AUTOPILOT_REVIEW_DECISION=preview
+  run phase06_merge_or_pr
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/scm_base")" = "base000" ]
+}
+
+# Re-runs must converge: when the branch is already pushed and an open PR
+# already exists, the pr action reuses it instead of failing on `gh pr create` —
+# and skips the (paid) 06-pr-body agent phase, whose output only `gh pr create`
+# consumes.
+@test "phase06 pr action: reuses an existing open PR instead of failing" {
+  _phase06_stubs
+  run_phase() { echo ran >> "$BATS_TEST_TMPDIR/body_gen"; return 0; }
+  git() {
+    case "$*" in
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)            return 0 ;;
+    esac
+  }
+  gh_available() { return 0; }
+  gh() {
+    case "$*" in
+      "pr list"*)   echo "https://gh/pr/7" ;;
+      "pr create"*) echo created >> "$BATS_TEST_TMPDIR/created"; return 1 ;;
+      "pr view"*)   echo "https://gh/pr/7" ;;
+    esac
+  }
+  emit_ready_file() { echo "$5" > "$BATS_TEST_TMPDIR/pr_url"; }
+  export _AUTOPILOT_REVIEW_DECISION=pr
+  run phase06_merge_or_pr
+  [ "$status" -eq 0 ]
+  [ ! -f "$BATS_TEST_TMPDIR/created" ]
+  [ ! -f "$BATS_TEST_TMPDIR/body_gen" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/pr_url")" = "https://gh/pr/7" ]
+}
+
+@test "phase06 pr action: creates a PR when none exists" {
+  _phase06_stubs
+  git() {
+    case "$*" in
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)            return 0 ;;
+    esac
+  }
+  gh_available() { return 0; }
+  gh() {
+    case "$*" in
+      "pr list"*)   : ;;  # no existing PR
+      "pr create"*) echo created >> "$BATS_TEST_TMPDIR/created"; return 0 ;;
+      "pr view"*)   echo "https://gh/pr/8" ;;
+    esac
+  }
+  emit_ready_file() { echo "$5" > "$BATS_TEST_TMPDIR/pr_url"; }
+  export _AUTOPILOT_REVIEW_DECISION=pr
+  run phase06_merge_or_pr
+  [ "$status" -eq 0 ]
+  [ -f "$BATS_TEST_TMPDIR/created" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/pr_url")" = "https://gh/pr/8" ]
+}
+
+@test "phase06 pr action: uses the title the body phase wrote, not the ticket title" {
+  _phase06_stubs
+  run_phase() { printf 'Refuse oversized workbooks before parsing\n' > "$WT/.autopilot/pr-title.txt"; }
+  git() {
+    case "$*" in
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)            return 0 ;;
+    esac
+  }
+  gh_available() { return 0; }
+  gh() {
+    case "$*" in
+      "pr list"*)   : ;;
+      "pr create"*) printf '%s\n' "$4" > "$BATS_TEST_TMPDIR/title" ;;
+      "pr view"*)   echo "https://gh/pr/9" ;;
+    esac
+  }
+  emit_ready_file() { :; }
+  export _AUTOPILOT_REVIEW_DECISION=pr
+  run phase06_merge_or_pr
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/title")" = "Refuse oversized workbooks before parsing" ]
+}
+
+@test "phase06 pr action: falls back to the ticket title when no title file is written" {
+  _phase06_stubs
+  git() {
+    case "$*" in
+      *merge-base*) echo base000 ;;
+      *rev-parse*)  echo head000 ;;
+      *)            return 0 ;;
+    esac
+  }
+  gh_available() { return 0; }
+  gh() {
+    case "$*" in
+      "pr list"*)   : ;;
+      "pr create"*) printf '%s\n' "$4" > "$BATS_TEST_TMPDIR/title" ;;
+      "pr view"*)   echo "https://gh/pr/9" ;;
+    esac
+  }
+  emit_ready_file() { :; }
+  export _AUTOPILOT_REVIEW_DECISION=pr
+  run phase06_merge_or_pr
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/title")" = "t" ]
+}
+
 @test "emit_ready_file: action push_only is recorded when set" {
   wt=$(make_fake_wt)
   base=$(git -C "$wt" rev-parse HEAD)

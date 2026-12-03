@@ -232,6 +232,48 @@ step_visual_verify() {             # marker: visual_verify_done
   fi
 }
 
+# Prod replay gate: after review (so a review fix is replayed too), before the
+# human checkpoint and the PR body. The agent decides from the diff whether
+# real production cases must be replayed, runs them read-only, and writes
+# .autopilot/prod-replay.md (a `## Prod replay` table, or one line
+# `Prod replay N/A: …` / `Prod replay BLOCKED: …`). Regressions come back as
+# open feedback items with source "prod-replay": the fixer runs once and the
+# replay is repeated; a regression that survives stops the run before a PR.
+# A missing or stale result file is a failure, never an implicit pass.
+# io: reads WT AUTOPILOT_PROD_REPLAY; sets p _pr_out;
+# sets+exports BASE_SHA HEAD_SHA.
+step_prod_replay() {               # marker: prod_replay_done
+  if need prod_replay_done; then
+    _pr_out="$WT/.autopilot/prod-replay.md"
+    if prod_replay_enabled; then
+      for p in 1 2; do
+        BASE_SHA=$(git -C "$WT" merge-base "$(base_ref "$WT")" HEAD)
+        HEAD_SHA=$(git -C "$WT" rev-parse HEAD)
+        export BASE_SHA HEAD_SHA
+        rm -f "$_pr_out"
+        log_info "Prod replay pass ${p}/2"
+        run_phase 07r-prod-replay review || { log_err "prod-replay phase failed — stopping."; exit 1; }
+        if ! grep -qE '^(## Prod replay|Prod replay (N/A|BLOCKED):)' "$_pr_out" 2>/dev/null; then
+          log_err "prod-replay wrote no result to $_pr_out — stopping (a replay that did not report is not a pass)."
+          exit 1
+        fi
+        grep -q '^Prod replay BLOCKED:' "$_pr_out" \
+          && log_warn "$(grep -m1 '^Prod replay BLOCKED:' "$_pr_out") — the PR body will say the replay is owed."
+        [[ "$(feedback_open_count_from "$WT/.autopilot/feedback.json" prod-replay)" -eq 0 ]] && break
+        if [[ "$p" -eq 2 ]]; then
+          log_err "prod replay still shows regressions after the fix pass — stopping before the PR (see $_pr_out and feedback.json)."
+          exit 1
+        fi
+        run_phase 05c-fixer review || { log_err "prod-replay fix phase failed — stopping."; exit 1; }
+      done
+    else
+      printf 'Prod replay N/A: disabled for this run (AUTOPILOT_PROD_REPLAY=off).\n' > "$_pr_out"
+      log_info "Prod replay disabled (AUTOPILOT_PROD_REPLAY=off)."
+    fi
+    mark_phase prod_replay_done
+  fi
+}
+
 # io: reads WT; sets branch commits.
 step_review_approved() {           # marker: review_approved
   if need review_approved; then

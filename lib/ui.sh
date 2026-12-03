@@ -24,6 +24,16 @@ print_tldr() {
   echo "────────────────────────────────────────────"
 }
 
+# root_cause_verdict <plan_path>
+# The plan's `**Root cause verdict:** …` line, markdown stripped, or nothing when
+# the plan has none (plan-file mode, or a plan written before the verdict existed).
+root_cause_verdict() {
+  local plan="$1"
+  [[ -f "$plan" ]] || return 0
+  grep -m1 -E '^[-*[:space:]]*\*\*Root cause verdict:\*\*' "$plan" 2>/dev/null \
+    | sed -E 's/^[-*[:space:]]*\*\*Root cause verdict:\*\*[[:space:]]*//; s/`//g' || true
+}
+
 # feedback_summary <feedback.json>
 feedback_summary() {
   local f="$1"

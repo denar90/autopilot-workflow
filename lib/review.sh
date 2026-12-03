@@ -18,6 +18,12 @@ feedback_open_count() {
   jq '[.items[] | select(.status == "open")] | length' "$1" 2>/dev/null || echo 0
 }
 
+# feedback_open_count_from <feedback.json> <source> — open items raised by one
+# source (e.g. "prod-replay"). 0 on a missing/malformed file.
+feedback_open_count_from() {
+  jq --arg s "$2" '[.items[] | select(.status == "open" and .source == $s)] | length' "$1" 2>/dev/null || echo 0
+}
+
 # feedback_restore_if_corrupt <file> <backup>
 # Codex writes feedback.json directly; a malformed write must not poison the fixer.
 # If <file> is not valid JSON, restore <backup> over it and return 1. Otherwise 0.

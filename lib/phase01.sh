@@ -100,6 +100,15 @@ worktree_bootstrap_add() {
     : # A concurrent launcher finished this exact worktree while we waited.
   else
     base=$(base_ref "$source_repo")
+    # A pinned base (stacked work) must exist before we branch: without this a
+    # typo or an un-pushed parent would silently produce a branch off main whose
+    # PR then contains the parent's commits as if they were this ticket's.
+    if [[ -n "${AUTOPILOT_BASE_REF:-}" ]] \
+       && ! git -C "$source_repo" rev-parse --verify -q "${base}^{commit}" >/dev/null; then
+      log_err "AUTOPILOT_BASE_REF='${base}' does not resolve in $source_repo — refusing to branch from the default branch instead."
+      _worktree_bootstrap_lock_release
+      return 1
+    fi
     if remote_exists "$source_repo"; then
       if (cd "$source_repo" && git fetch origin "$(default_branch "$source_repo")"); then :; else rc=$?; fi
     else
@@ -167,6 +176,10 @@ phase01_worktree() {
   # Pull any design mockups/screenshots referenced in the ticket so the
   # visual-verify phase has a baseline to compare against (best-effort).
   linear_fetch_criteria_images "$WT/.autopilot/ticket.json" "$WT/.autopilot/criteria" || true
+  # Follow the ticket's links — a linked design doc, spec or PR is part of the
+  # spec, and no phase agent can reach one on its own (no web tool, and Linear
+  # assets need the API key). Best-effort: a dead link is recorded, not fatal.
+  linear_fetch_references "$WT/.autopilot/ticket.json" "$WT/.autopilot/references" || true
 
   state_set ticket "$ticket"
   state_set worktree "$WT"

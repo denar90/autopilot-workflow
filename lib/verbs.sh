@@ -75,6 +75,7 @@ _VERB_TABLE='01-worktree step_worktree worktree_done -
 04b-commit-review step_commit_review commit_review_done -
 05-review-cycles step_review_cycles REVIEW_CYCLES -
 07-visual-verify step_visual_verify visual_verify_done -
+07r-prod-replay step_prod_replay prod_replay_done -
 07-checkpoint step_review_approved review_approved -
 07a-test-plan step_test_plan test_plan_done verify
 08-local-merge step_local_merge local_merge_done verify
@@ -153,7 +154,12 @@ verb_next_phase() {
 _verb_review_logfile() {
   local f
   # shellcheck disable=SC2012  # ls -t IS the mtime sort; log names are fixed ASCII (05a-reviewer.log …)
-  f=$(ls -t "$WT/.autopilot/logs"/05*.log 2>/dev/null | head -n 1) || f=""
+  # The aggregate phase wants the newest SUB-PHASE agent log (05a/05b/05c…):
+  # that is what carries the session id and the failure. Its own display capture
+  # (05-review-cycles.step.log) also matches 05*.log and is always the newest,
+  # so it must be filtered out or it would shadow every sub-phase log.
+  f=$(ls -t "$WT/.autopilot/logs"/05*.log 2>/dev/null \
+        | grep -v '\.step\.log$' | head -n 1) || f=""
   [[ -n "$f" ]] || return 1
   printf '%s\n' "$f"
 }
@@ -583,25 +589,75 @@ verb_step() {
   # inherited -e in a tested context, and `( … ) || rc=$?` would disable it
   # for the whole subshell). Display output goes to stderr — stdout is
   # reserved for the report.
+  # Capture what the step said. Agent phases get a log from run_phase, but a
+  # shell step (06-merged pushing and opening the PR, 08-local-merge) had no log
+  # at all, so a failure reported rc 1 with error_tail null and the master was
+  # left to re-step blind. Truncated per attempt: the tail must describe THIS
+  # attempt, not a previous one.
+  local steplog="$WT/.autopilot/logs/${phase}.step.log"
+  mkdir -p "$WT/.autopilot/logs" 2>/dev/null || true
+  : > "$steplog" 2>/dev/null || steplog=""
+
   local had_e=0
   case $- in *e*) had_e=1 ;; esac
   set +e
-  ( set -e; "$func" ) >&2 &
+  # Copy the step's output to the log through a FIFO rather than a pipeline or a
+  # process substitution. A pipeline would make `wait` yield tee's status
+  # instead of the step's; a process substitution leaves no pid to wait on, so
+  # the report could read the log before tee had flushed it — which is how a
+  # fast failure still came out with a null tail. Here the writer closing gives
+  # tee EOF, and we wait for tee itself before reading.
+  local fifo="" teepid=""
+  if [[ -n "$steplog" ]]; then
+    fifo="$WT/.autopilot/logs/.${phase}.step.fifo"
+    rm -f "$fifo"
+    if mkfifo "$fifo" 2>/dev/null; then
+      tee -a "$steplog" < "$fifo" >&2 &
+      teepid=$!
+    else
+      fifo=""; steplog=""
+    fi
+  fi
+  if [[ -n "$fifo" ]]; then
+    ( set -e; "$func" ) > "$fifo" 2>&1 &
+  else
+    ( set -e; "$func" ) >&2 &
+  fi
   _STEP_CHILD_PID=$!
   if ! _step_lease_set_child "$_STEP_CHILD_PID"; then
-    log_err "autopilot step: could not record child process identity; terminating it"
-    _step_child_stop
-    wait "$_STEP_CHILD_PID" 2>/dev/null || true
-    rc=1
+    if kill -0 "$_STEP_CHILD_PID" 2>/dev/null; then
+      # Live but unrecordable: we could not guarantee being able to stop it
+      # later, so stop it now rather than leave an unkillable orphan.
+      log_err "autopilot step: could not record child process identity; terminating it"
+      _step_child_stop
+      wait "$_STEP_CHILD_PID" 2>/dev/null || true
+      rc=1
+    else
+      # Already finished — both ps and kill -0 fail on a child that exited
+      # before we could look it up. There is nothing left to orphan, and its own
+      # status is the honest answer: reporting rc 1 here replaced every fast
+      # failure's real exit code (and its diagnosis) with a generic one.
+      wait "$_STEP_CHILD_PID"
+      rc=$?
+    fi
   else
     wait "$_STEP_CHILD_PID"
     rc=$?
+  fi
+  if [[ -n "$teepid" ]]; then
+    wait "$teepid" 2>/dev/null || true   # drains the FIFO, then exits on EOF
+    rm -f "$fifo"
   fi
   if [[ "$had_e" -eq 1 ]]; then set -e; fi
 
   dur=$((SECONDS - start))
   if [[ "$phase" == "05-review-cycles" ]]; then
     logf=$(_verb_review_logfile) || logf=""
+  elif [[ ! -s "$WT/.autopilot/logs/${phase}.log" && -s "$steplog" ]]; then
+    # No agent log for this phase — the step log is the only diagnostic there is.
+    # Where an agent log does exist it stays preferred: it carries the session id
+    # a resumed phase needs, which the display capture does not.
+    logf="$steplog"
   fi
   if [[ -n "$logf" ]]; then
     report_emit "$phase" "$rc" "$dur" "$cost_before" "$logf"
@@ -664,6 +720,72 @@ verb_next() { verb_next_phase; }
 
 # verb_report <phase> — thin passthrough over report_last (rc and stdout).
 verb_report() { report_last "${1:-}"; }
+
+# Phases the master may send a run back to, and the marker that puts it there.
+# Only the two a root-cause correction re-runs: re-planning when the plan aims at
+# the symptom, and re-implementing when the implementation drifted from a sound
+# plan. Every later phase re-runs on its own once the run moves forward again.
+_VERB_REWIND_TABLE='03-plan research_done
+04-implement plan_approved'
+
+# verb_rewind <phase> <note> — set the run back so <phase> runs again. Refused
+# (rc 3, one JSON error object) when the run has not got past <phase> yet, once
+# the change has reached local main, while a step is in flight, and once the
+# run's rewind budget (AUTOPILOT_REWIND_BUDGET, default 1) is spent. Each rewind
+# is recorded in state.json `.rewinds` with its reason. rc 2 for usage errors.
+verb_rewind() {
+  local phase="${1:-}" note="${2:-}" target cur budget used now tmp
+  target=$(printf '%s\n' "$_VERB_REWIND_TABLE" | awk -v p="$phase" '$1 == p { print $2 }')
+  if [[ -z "$target" ]]; then
+    log_err "autopilot rewind: '$phase' cannot be rewound to — one of: 03-plan 04-implement"
+    return 2
+  fi
+  if [[ -z "$note" ]]; then
+    log_err "autopilot rewind: --note is required — say what the earlier pass got wrong"
+    return 2
+  fi
+  cur=$(state_phase)
+  if ! phase_lt "$target" "$cur"; then
+    jq -nc --arg p "$phase" --arg c "$cur" '{error: "nothing to rewind", phase: $p, current: $c}'
+    return 3
+  fi
+  if ! phase_lt "$cur" local_merge_done; then
+    jq -nc --arg p "$phase" --arg c "$cur" '{error: "past local merge", phase: $p, current: $c}'
+    return 3
+  fi
+  budget="${AUTOPILOT_REWIND_BUDGET:-1}"
+  case "$budget" in ''|*[!0-9]*) budget=1 ;; esac
+  used=$(jq -r '(.rewinds // []) | length' "$WT/.autopilot/state.json" 2>/dev/null) || used=0
+  if [[ "$used" -ge "$budget" ]]; then
+    jq -nc --argjson u "$used" --argjson b "$budget" '{error: "rewind budget spent", used: $u, budget: $b}'
+    return 3
+  fi
+
+  local lease_rc=0
+  step_lease_acquire "rewind" || lease_rc=$?
+  if [[ "$lease_rc" -eq 3 ]]; then
+    jq -nc --arg p "$phase" --argjson f "${_STEP_LEASE_BLOCKED_JSON:-null}" \
+      '{error: "step already running", phase: $p, in_flight: $f}'
+    return 3
+  elif [[ "$lease_rc" -ne 0 ]]; then
+    log_err "autopilot rewind: could not acquire the managed-step lease at $(step_lease_dir "$WT")"
+    return 1
+  fi
+
+  now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+  tmp=$(mktemp)
+  jq --arg t "$target" --arg p "$phase" --arg c "$cur" --arg n "$note" --arg at "$now" \
+    '.phase = $t | .updated_at = $at
+     | .rewinds = ((.rewinds // []) + [{to: $p, from: $c, note: $n, at: $at}])' \
+    "$WT/.autopilot/state.json" > "$tmp" && mv "$tmp" "$WT/.autopilot/state.json"
+  step_lease_release
+  log_info "rewind: $cur → $target ($phase runs next)" >&2
+
+  local nxt
+  nxt=$(verb_next_phase) || nxt=""
+  jq -nc --arg p "$phase" --arg c "$cur" --arg n "$nxt" --argjson left "$((budget - used - 1))" \
+    '{rewound: $p, from: $c, next: (if $n == "" then null else $n end), rewinds_left: $left}'
+}
 
 # _runtime_manifest_for_path <changed-path> — print the nearest package.json at
 # or above a changed path (relative to WT). The root manifest is considered too.
@@ -777,8 +899,8 @@ verb_runtime_stop() {
 verb_main() {
   local verb="${1:-}"
   case "$verb" in
-    step|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop) ;;
-    *) log_err "autopilot: unknown verb '$verb' (expected step | status | report | next | runtime-context | runtime-port | runtime-start | runtime-stop)"; return 2 ;;
+    step|rewind|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop) ;;
+    *) log_err "autopilot: unknown verb '$verb' (expected step | rewind | status | report | next | runtime-context | runtime-port | runtime-start | runtime-stop)"; return 2 ;;
   esac
   shift
 
@@ -806,13 +928,13 @@ verb_main() {
     esac
   done
   case "$verb" in
-    step|report|runtime-start)
+    step|rewind|report|runtime-start)
       [[ -n "$phase" ]] || { log_err "autopilot $verb: missing <phase> argument"; return 2; } ;;
     *)
       [[ -z "$phase" ]] || { log_err "autopilot $verb: unexpected argument '$phase'"; return 2; } ;;
   esac
-  if [[ -n "$note" && "$verb" != "step" ]]; then
-    log_err "autopilot $verb: --note is only valid with 'step'"
+  if [[ -n "$note" && "$verb" != "step" && "$verb" != "rewind" ]]; then
+    log_err "autopilot $verb: --note is only valid with 'step' or 'rewind'"
     return 2
   fi
   if [[ "$verb" != "runtime-start" && ( "$runtime_cwd" != "." || -n "$runtime_url" || -n "$runtime_command" ) ]]; then
@@ -873,6 +995,7 @@ verb_main() {
 
   case "$verb" in
     step)   verb_step "$phase" "$note" ;;
+    rewind) verb_rewind "$phase" "$note" ;;
     status) verb_status ;;
     report) verb_report "$phase" ;;
     next)   verb_next ;;

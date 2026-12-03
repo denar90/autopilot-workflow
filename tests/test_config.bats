@@ -48,14 +48,14 @@ EOF
   [ "${AUTOPILOT_WORKTREE_BASE}" = "/override" ]
 }
 
-@test "config_load defaults AUTOPILOT_MODEL to claude-opus-4-8" {
+@test "config_load defaults AUTOPILOT_MODEL to claude-opus-5-5" {
   config_load
-  [ "${AUTOPILOT_MODEL}" = "claude-opus-4-8" ]
+  [ "${AUTOPILOT_MODEL}" = "claude-opus-5-5" ]
 }
 
 @test "config_load threads AUTOPILOT_MODEL into AUTOPILOT_AGENT_CMD" {
   config_load
-  [[ "${AUTOPILOT_AGENT_CMD}" == *"claude-opus-4-8"* ]]
+  [[ "${AUTOPILOT_AGENT_CMD}" == *"claude-opus-5-5"* ]]
 }
 
 @test "config_load: AUTOPILOT_MODEL set in .autopilotrc reaches AUTOPILOT_AGENT_CMD" {
@@ -65,14 +65,14 @@ EOF
   [[ "${AUTOPILOT_AGENT_CMD}" == *"--model claude-opus-5"* ]]
 }
 
-@test "config_load defaults AUTOPILOT_MODEL_REVIEW to claude-opus-4-8" {
+@test "config_load defaults AUTOPILOT_MODEL_REVIEW to claude-opus-5-5" {
   config_load
-  [ "${AUTOPILOT_MODEL_REVIEW}" = "claude-opus-4-8" ]
+  [ "${AUTOPILOT_MODEL_REVIEW}" = "claude-opus-5-5" ]
 }
 
 @test "config_load threads AUTOPILOT_MODEL_REVIEW into AUTOPILOT_AGENT_CMD_REVIEW" {
   config_load
-  [[ "${AUTOPILOT_AGENT_CMD_REVIEW}" == *"claude-opus-4-8"* ]]
+  [[ "${AUTOPILOT_AGENT_CMD_REVIEW}" == *"claude-opus-5-5"* ]]
 }
 
 @test "config_load preserves caller-set AUTOPILOT_MODEL_REVIEW" {
@@ -149,6 +149,20 @@ EOF
   [ "${AUTOPILOT_VISUAL}" = "auto" ]
 }
 
+@test "config_load defaults AUTOPILOT_PROD_REPLAY to auto and keeps a caller value" {
+  config_load
+  [ "${AUTOPILOT_PROD_REPLAY}" = "auto" ]
+  export AUTOPILOT_PROD_REPLAY=off
+  config_load
+  [ "${AUTOPILOT_PROD_REPLAY}" = "off" ]
+}
+
+@test "prod_replay_enabled is false only for off" {
+  AUTOPILOT_PROD_REPLAY=auto prod_replay_enabled
+  ( unset AUTOPILOT_PROD_REPLAY; prod_replay_enabled )
+  ! AUTOPILOT_PROD_REPLAY=off prod_replay_enabled
+}
+
 @test "config_load defaults AUTOPILOT_APP_CMD to empty" {
   config_load
   [ -z "${AUTOPILOT_APP_CMD}" ]
@@ -168,7 +182,7 @@ EOF
 
 @test "config_load defaults AUTOPILOT_CODEX_CMD to a codex invocation" {
   config_load
-  [ "${AUTOPILOT_CODEX_CMD}" = "codex exec --json --full-auto" ]
+  [ "${AUTOPILOT_CODEX_CMD}" = "codex exec --json --sandbox danger-full-access" ]
 }
 
 @test "config_load preserves caller-set AUTOPILOT_CODEX_CMD" {
@@ -263,8 +277,8 @@ _git_init_on() {
 @test "AUTOPILOT_AGENT=claude keeps the claude command derivations byte-identical" {
   export AUTOPILOT_AGENT=claude
   config_load
-  [ "$AUTOPILOT_AGENT_CMD" = "claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model claude-opus-4-8" ]
-  [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json --full-auto" ]
+  [ "$AUTOPILOT_AGENT_CMD" = "claude -p --output-format=stream-json --verbose --permission-mode bypassPermissions --model claude-opus-5-5" ]
+  [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json --sandbox danger-full-access" ]
 }
 
 @test "AUTOPILOT_AGENT=codex derives codex-shaped CMD / CMD_REVIEW / CMD_MASTER" {
@@ -389,7 +403,7 @@ _git_init_on() {
 }
 
 @test "unset AUTOPILOT_CODEX_CMD still derives its per-agent default" {
-  ( unset AUTOPILOT_CODEX_CMD; config_load; [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json --full-auto" ] )
+  ( unset AUTOPILOT_CODEX_CMD; config_load; [ "$AUTOPILOT_CODEX_CMD" = "codex exec --json --sandbox danger-full-access" ] )
 }
 
 @test "caller env beats a plain assignment in .autopilotrc (precedence contract)" {
@@ -433,23 +447,36 @@ RC
   ( export AUTOPILOT_TEST_CONCURRENCY=3; config_load; [ "$AUTOPILOT_TEST_CONCURRENCY" = "3" ] )
 }
 
-@test "research profile: model tracks the review tier and carries effort + pinned subagents" {
+@test "research profile: defaults to Fable regardless of the review tier, with effort + pinned subagents" {
   ( unset AUTOPILOT_MODEL_RESEARCH AUTOPILOT_AGENT_CMD_RESEARCH
     export AUTOPILOT_MODEL_REVIEW=claude-sonnet-5
     config_load
-    [ "$AUTOPILOT_MODEL_RESEARCH" = "claude-sonnet-5" ]
-    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--model claude-sonnet-5"* ]]
+    [ "$AUTOPILOT_MODEL_RESEARCH" = "claude-fable-5-2" ]
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--model claude-fable-5-2"* ]]
     [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--effort medium"* ]]
     [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--agents "* ]] )
 }
 
-@test "research subagent JSON is valid and pins locator/analyst models" {
+@test "research profile: a pinned AUTOPILOT_MODEL_RESEARCH wins over the Fable default" {
+  ( unset AUTOPILOT_AGENT_CMD_RESEARCH
+    export AUTOPILOT_MODEL_RESEARCH=claude-sonnet-5-5
+    config_load
+    [[ "$AUTOPILOT_AGENT_CMD_RESEARCH" == *"--model claude-sonnet-5-5"* ]] )
+}
+
+@test "research subagent JSON is valid and pins locator/analyst/rootcause models" {
   ( unset AUTOPILOT_RESEARCH_AGENTS
     config_load
     printf '%s' "$AUTOPILOT_RESEARCH_AGENTS" | jq -e '
       (.["ap-locator"].model == "haiku")
       and (.["ap-patterns"].model == "sonnet")
-      and (.["ap-analyst"].model == "sonnet")' >/dev/null )
+      and (.["ap-analyst"].model == "sonnet")
+      and (.["ap-rootcause"].model == "inherit")' >/dev/null )
+  ( unset AUTOPILOT_RESEARCH_AGENTS
+    export AUTOPILOT_RESEARCH_ROOTCAUSE_MODEL=claude-fable-5-1
+    config_load
+    printf '%s' "$AUTOPILOT_RESEARCH_AGENTS" \
+      | jq -e '.["ap-rootcause"].model == "claude-fable-5-1"' >/dev/null )
 }
 
 @test "research subagent models are overridable and an empty AUTOPILOT_RESEARCH_AGENTS drops --agents" {
@@ -501,4 +528,17 @@ RC
     config_load
     eval "set -- $AUTOPILOT_AGENT_CMD_RESEARCH"
     printf '%s' "${!#}" | jq -e '.["ap-x"].description == "it'"'"'s fine"' >/dev/null )
+}
+
+@test "AUTOPILOT_BASE_REF pins the branch/diff base, overriding the default branch" {
+  git init -q; git commit -q --allow-empty -m init; git branch -M main
+  ( unset AUTOPILOT_BASE_REF; config_load; [ "$(base_ref "$PWD")" = main ] )
+  ( export AUTOPILOT_BASE_REF="feature/tra-1942-parent"; config_load
+    [ "$(base_ref "$PWD")" = "feature/tra-1942-parent" ] )
+  # An explicit base wins over an origin remote too — stacked work branches from
+  # the parent's branch, not origin/main.
+  git remote add origin https://example.invalid/x.git
+  ( export AUTOPILOT_BASE_REF="feature/tra-1942-parent"; config_load
+    [ "$(base_ref "$PWD")" = "feature/tra-1942-parent" ] )
+  ( unset AUTOPILOT_BASE_REF; config_load; [ "$(base_ref "$PWD")" = "origin/main" ] )
 }

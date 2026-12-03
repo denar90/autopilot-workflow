@@ -115,6 +115,8 @@ Factory:
 Verbs (managed-master control surface — see lib/verbs.sh):
   autopilot step <phase> [--ticket X] [--note "…"]   run exactly one phase
   autopilot status [--ticket X]                      run state, compact JSON
+  autopilot rewind <03-plan|04-implement> [--ticket X] --note "…"
+                                                      send the run back to re-plan or re-implement
   autopilot report <phase> [--ticket X]              last report line of a phase
   autopilot next [--ticket X]                        next phase name
   autopilot runtime-context [--ticket X]             changed files + relevant package scripts
@@ -146,11 +148,41 @@ fi
 # Managed-master verbs: hand off BEFORE the flag loop and exit — a verb must
 # never fall through to the classic pipeline below.
 case "${1:-}" in
-  step|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop)
+  step|rewind|status|report|next|runtime-context|runtime-port|runtime-start|runtime-stop)
     verb_main "$@"
     exit $?
     ;;
 esac
+
+# Integration judge. A top-level command, not a verb: the verb table maps phases
+# to state.json markers in a ticket worktree, and an integration branch has
+# neither a ticket nor a state file.
+if [[ "${1:-}" == "resolve-integration" ]]; then
+  shift
+  _int_wt=""; _int_child=""; _int_tips=""; _int_url=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --worktree) _int_wt="$2"; shift 2 ;;
+      --child)    _int_child="$2"; shift 2 ;;
+      --tips)     _int_tips="$2"; shift 2 ;;
+      --child-url) _int_url="$2"; shift 2 ;;
+      *) log_err "resolve-integration: unknown option: $1"; exit 64 ;;
+    esac
+  done
+  [[ -n "$_int_wt" && -n "$_int_child" && -n "$_int_tips" ]] \
+    || { log_err "usage: autopilot resolve-integration --worktree DIR --child TICKET --tips 'a b c'"; exit 64; }
+  config_load
+  # The judge reads each parent's worktree, which lives under the project the
+  # repo config names; resolve_wt and the prompt both key off PROJECT.
+  PROJECT=$(config_project_name); export PROJECT
+  AUTOPILOT_CHILD_URL="$_int_url"; export AUTOPILOT_CHILD_URL
+  # shellcheck disable=SC1091
+  source "$AUTOPILOT_ROOT/lib/integration.sh"
+  # The verdict goes to stdout for the caller; rc says whether the branch is
+  # safe to build on.
+  integration_resolve "$_int_wt" "$_int_child" $_int_tips
+  exit $?
+fi
 
 MODE_OVERRIDE=""
 VERIFY_FLAG=""
@@ -305,6 +337,7 @@ else
   step_commit_review
   step_review_cycles
   step_visual_verify
+  step_prod_replay
   step_review_approved
 
   # --verify pipeline (opt-in; interactive or full): compose+harden a test plan,
@@ -327,3 +360,12 @@ log_ok "Autopilot done for $TICKET (phase: $(state_phase))."
 echo "  Worktree: $WT"
 echo "  Branch:   $FINAL_BRANCH"
 echo "  Cost:     \$$(printf '%.4f' "$TOTAL_COST")"
+FINAL_PLAN=$(jq -r '.plan_path // empty' "$WT/.autopilot/state.json" 2>/dev/null || true)
+[[ -n "$FINAL_PLAN" && "$FINAL_PLAN" != /* ]] && FINAL_PLAN="$WT/$FINAL_PLAN"
+FINAL_VERDICT=$(root_cause_verdict "$FINAL_PLAN")
+if [[ -n "$FINAL_VERDICT" ]]; then
+  case "$FINAL_VERDICT" in
+    fixed*) echo "  Root cause: $FINAL_VERDICT" ;;
+    *)      printf '  \033[1;33mRoot cause: %s\033[0m\n' "$FINAL_VERDICT" ;;
+  esac
+fi

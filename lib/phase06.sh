@@ -52,6 +52,12 @@ phase06_merge_or_pr() {
   head_sha=$(git -C "$WT" rev-parse HEAD)
   action="$(phase06_action)"
 
+  # Repo pre-push hooks built on turbo `--affected` compare against local main
+  # and die ("fatal: multiple merge bases found") when local main has diverged
+  # from origin. Pin them to the base this pipeline validated against; inert in
+  # repos that don't use turbo.
+  export TURBO_SCM_BASE="$base"
+
   # merge/pr/preview all need an origin remote. On a local-only repo, skip the
   # push and leave the work on its branch for manual integration.
   if [[ "$action" != "hold" ]] && ! remote_exists "$WT"; then
@@ -74,17 +80,41 @@ phase06_merge_or_pr() {
       emit_ready_file "$ticket" "$branch" merge "$ticket_url" "" "$base" "$head_sha" "$WT"
       ;;
     pr)
-      export BASE_SHA="$base"
-      run_phase 06-pr-body || return 1
       local body="$WT/.autopilot/pr-body.md"
       if gh_available; then
-        ( cd "$WT" && git push -u origin "$branch" && \
-          gh pr create --title "$(jq -r .title "$WT/.autopilot/ticket.json")" \
-                       --body-file "$body" ) \
-          || { log_err "push/PR-create for '$branch' failed (a rejected push — check pre-push hooks/tests — or gh error). No PR opened; work is on '$branch' in $WT."; return 1; }
-        pr_url=$(cd "$WT" && gh pr view "$branch" --json url -q .url 2>/dev/null || echo "")
+        # Push before generating the PR body: a rejected push must not burn a
+        # (paid) 06-pr-body agent run whose output nothing would consume.
+        ( cd "$WT" && git push -u origin "$branch" ) \
+          || { log_err "push of '$branch' failed (a rejected push — check pre-push hooks/tests). No PR opened; work is on '$branch' in $WT."; return 1; }
+        # Re-runs must converge: reuse an existing open PR for this branch
+        # instead of failing on `gh pr create`'s "already exists" error. The
+        # body phase only feeds `gh pr create`, so it too is skipped then.
+        pr_url=$(cd "$WT" && gh pr list --head "$branch" --json url --jq '.[0].url // empty' 2>/dev/null) || pr_url=""
+        if [[ -n "$pr_url" ]]; then
+          log_info "PR already exists for '$branch': $pr_url"
+        else
+          export BASE_SHA="$base"
+          run_phase 06-pr-body || return 1
+          # Stacked work targets its parent branch: against the default branch
+          # the PR would show every ancestor's commits as part of this ticket.
+          # Strip any remote prefix — gh wants a branch name, not a ref.
+          local pr_base="${AUTOPILOT_BASE_REF:-}"
+          pr_base="${pr_base#origin/}"
+          # The body phase may write a title for what the PR actually does
+          # (a ticket split into parts often ships less than its title says).
+          local pr_title=""
+          [[ -s "$WT/.autopilot/pr-title.txt" ]] && pr_title=$(head -n1 "$WT/.autopilot/pr-title.txt")
+          [[ -n "$pr_title" ]] || pr_title=$(jq -r .title "$WT/.autopilot/ticket.json")
+          ( cd "$WT" && gh pr create --title "$pr_title" \
+                         ${pr_base:+--base "$pr_base"} \
+                         --body-file "$body" ) \
+            || { log_err "PR-create for '$branch' failed (gh error). Branch is pushed; open a PR manually."; return 1; }
+          pr_url=$(cd "$WT" && gh pr view "$branch" --json url -q .url 2>/dev/null || echo "")
+        fi
         emit_ready_file "$ticket" "$branch" pr "$ticket_url" "$pr_url" "$base" "$head_sha" "$WT"
       else
+        export BASE_SHA="$base"
+        run_phase 06-pr-body || return 1
         log_warn "gh CLI not available or not authenticated — pushing branch only. Open a PR manually."
         ( cd "$WT" && git push -u origin "$branch" ) \
           || { log_err "push of '$branch' failed (check pre-push hooks/tests). Work is on '$branch' in $WT."; return 1; }
